@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 
 Add-Type -Namespace Smoke -Name Native -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-public static extern IntPtr FindWindowW(string className, string windowName);
+public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string windowName);
 [DllImport("user32.dll")]
 public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 [DllImport("user32.dll")]
@@ -17,6 +17,50 @@ $WM_CLOSE = 0x0010
 $WM_CHAR = 0x0102
 $exePath = (Resolve-Path $Exe).Path
 $longArg = 'a' * 5000
+$logPath = Join-Path $env:APPDATA 'CloudStreamingArgsDebugger\debug.log'
+
+# Main window of the given process, or zero if it does not exist yet.
+function Find-AppWindow([int]$ProcessId) {
+    $hwnd = [IntPtr]::Zero
+    do {
+        # A plain $null would be passed as an empty window title.
+        $hwnd = [Smoke.Native]::FindWindowExW([IntPtr]::Zero, $hwnd, 'CloudStreamingArgsDebuggerClass', [NullString]::Value)
+        [uint32]$owner = 0
+        if ($hwnd -ne [IntPtr]::Zero) { $null = [Smoke.Native]::GetWindowThreadProcessId($hwnd, [ref]$owner) }
+    } while ($hwnd -ne [IntPtr]::Zero -and $owner -ne $ProcessId)
+    return $hwnd
+}
+
+function Get-LogSize {
+    if (Test-Path $logPath) { return (Get-Item $logPath).Length }
+    return 0
+}
+
+# Text appended to the log after $Offset; the application keeps the file open.
+function Read-Log([long]$Offset) {
+    if (-not (Test-Path $logPath)) { return '' }
+    $stream = [IO.File]::Open($logPath, 'Open', 'Read', 'ReadWrite')
+    try {
+        $null = $stream.Seek($Offset, 'Begin')
+        return [IO.StreamReader]::new($stream, [Text.Encoding]::Unicode).ReadToEnd()
+    }
+    finally { $stream.Dispose() }
+}
+
+# Waits until the process has drawn a frame. The log line is written after the
+# QR code has been generated, so a close request sent later cannot skip it.
+# Returns a description of the problem, or nothing on success.
+function Wait-FirstFrame($Process, [long]$LogOffset, [int]$TimeoutSeconds) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        $log = Read-Log $LogOffset
+        if ($log -match '(Render error|FATAL): .*') { return $Matches[0].Trim() }
+        if ($Process.HasExited) { return "exited early with code $($Process.ExitCode)" }
+        if ($log.Contains('RenderFrame: Present') -and (Find-AppWindow $Process.Id) -ne [IntPtr]::Zero) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    return "no frame drawn within $TimeoutSeconds s"
+}
 
 $cases = @(
     @{ Name = 'short args, WM_CLOSE'; Args = '--mode=fast "two words"'; Close = $true },
@@ -27,26 +71,14 @@ $cases = @(
 
 $failed = 0
 foreach ($case in $cases) {
+    $logOffset = Get-LogSize
     $process = Start-Process -FilePath $exePath -ArgumentList $case.Args -PassThru
     $null = $process.Handle # keeps ExitCode readable after the process ends
     $problem = $null
     try {
-        # Let it get through initialization and draw a number of frames.
-        Start-Sleep -Seconds 4
-        # A plain $null would be passed as an empty window title.
-        $hwnd = [Smoke.Native]::FindWindowW('CloudStreamingArgsDebuggerClass', [NullString]::Value)
-        [uint32]$owner = 0
-        if ($hwnd -ne [IntPtr]::Zero) {
-            $null = [Smoke.Native]::GetWindowThreadProcessId($hwnd, [ref]$owner)
-        }
-
-        if ($process.HasExited) {
-            $problem = "exited early with code $($process.ExitCode)"
-        }
-        elseif ($owner -ne $process.Id) {
-            $problem = 'window not found'
-        }
-        else {
+        $problem = Wait-FirstFrame $process $logOffset 30
+        if (-not $problem) {
+            $hwnd = Find-AppWindow $process.Id
             if ($case.Close) {
                 $null = [Smoke.Native]::PostMessageW($hwnd, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
             }
@@ -72,7 +104,6 @@ foreach ($case in $cases) {
 }
 
 if ($failed) {
-    $log = Join-Path $env:APPDATA 'CloudStreamingArgsDebugger\debug.log'
-    if (Test-Path $log) { Write-Host '--- debug.log (tail)'; Get-Content $log -Encoding Unicode -Tail 60 }
+    if (Test-Path $logPath) { Write-Host '--- debug.log (tail)'; Get-Content $logPath -Encoding Unicode -Tail 60 }
     exit 1
 }
