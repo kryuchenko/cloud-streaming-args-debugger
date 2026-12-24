@@ -8,8 +8,8 @@ This is a Windows application designed for debugging command-line arguments in c
 
 - **Displays Command-Line Arguments:** Shows any arguments you pass to the program.
 - **3D Cube Animation:** Renders a rotating cube using Direct3D 11.
-- **QR Code:** Generates and displays a QR code with the current UNIX time, FPS, and your arguments (updates every 5 seconds). Arguments that do not fit into one code are cut and marked with `args_total` (full size in bytes) and `args_cut`.
-- **Keyboard Input:** Type into the window and if you type `exit` (or press Escape), the app will close.
+- **QR Code:** Generates and displays a QR code with the current UNIX time, FPS, and your arguments (updates every 5 seconds). The code holds up to 412 bytes, so that it can still be read from a compressed video stream at 1024x768. Arguments that do not fit are cut and marked with `args_total` (full size in bytes) and `args_cut`; the panel on the left shows them in full as far as it has room.
+- **Keyboard Input:** Type a command and press Enter. `logs`, `path`, `memory` and `read` show their output in place of the arguments; `args` brings the arguments back. `exit` (or Escape) closes the app.
 
 ## Screenshot
 
