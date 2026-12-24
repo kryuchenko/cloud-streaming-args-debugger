@@ -47,6 +47,7 @@ extern "C" DWORD WINAPI RawAudioThreadWithSEH(LPVOID param) noexcept
             LogSEH(buf);
             exitCode = code;
         }
+        static_cast<AudioCapture*>(param)->OnCaptureLost();
     }
     return exitCode;
 }
