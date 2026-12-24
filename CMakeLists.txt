@@ -34,6 +34,7 @@ add_executable(cloud-streaming-args-debugger
     audio_capture.cpp
     log_manager.cpp
     path_info.cpp
+    saved_data.cpp
     seh_wrapper.cpp
     qrcodegen.cpp                # Include QR code generator
 )

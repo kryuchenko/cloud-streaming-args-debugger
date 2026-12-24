@@ -43,6 +43,7 @@ set(PARENT_SOURCES
     ../audio_capture.cpp
     ../log_manager.cpp
     ../path_info.cpp
+    ../saved_data.cpp
     ../seh_wrapper.cpp
 )
 
