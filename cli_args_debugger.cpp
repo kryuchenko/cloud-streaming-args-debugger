@@ -130,7 +130,9 @@ std::string wstring_to_string(const std::wstring& wstr)
 }
 
 #include "cli_args_display.hpp"
+#include "frame_timing.hpp"
 #include "qr_payload.hpp"
+#include "saved_data.hpp"
 
 constexpr const wchar_t* kWindowClassName = L"CloudStreamingArgsDebuggerClass";
 constexpr const wchar_t* kWindowCaption = L"Cloud Streaming Args Debugger";
@@ -874,10 +876,10 @@ void ArgumentDebuggerWindow::RenderFrame()
 void ArgumentDebuggerWindow::UpdateFrameTiming()
 {
     ULONGLONG current_time = GetTickCount64();
-    float delta_time = (current_time - last_time_) / 1000.0f;
+    const FrameTiming timing = MeasureFrame(last_time_, current_time);
     last_time_ = current_time;
-    current_fps_ = (delta_time > 0.0f) ? (1.0f / delta_time) : 0.0f;
-    UpdateRotation(delta_time);
+    current_fps_ = timing.fps;
+    UpdateRotation(timing.delta_seconds);
 }
 
 void ArgumentDebuggerWindow::RenderCube(const D3D11_VIEWPORT& vp)
@@ -1209,44 +1211,31 @@ void ArgumentDebuggerWindow::SaveData()
 {
     PWSTR appdata_path = nullptr;
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata_path);
-    if (SUCCEEDED(hr))
-    {
-        std::wstring folder_path = appdata_path;
-        CoTaskMemFree(appdata_path);
-        folder_path += L"\\CloudStreamingArgsDebugger";
-        // Create the directory if it does not exist yet.
-        if (!CreateDirectoryW(folder_path.c_str(), nullptr))
-        {
-            DWORD err = GetLastError();
-            if (err != ERROR_ALREADY_EXISTS)
-            {
-                command_status_ = L"Error creating directory.";
-                Log(L"SaveData: Error creating directory, code = " + std::to_wstring(err));
-                return;
-            }
-        }
-        std::wstring file_path = folder_path + L"\\saved_data.txt";
-        FILE* file = nullptr;
-        // Open the file for writing
-        if (_wfopen_s(&file, file_path.c_str(), L"w, ccs=UTF-8") == 0 && file)
-        {
-            time_t timestamp = time(nullptr);
-            // Write synced_fps_ so it matches the QR code value
-            fwprintf(file, L"Timestamp: %lld\nFPS: %d\n", static_cast<long long>(timestamp), synced_fps_);
-            fclose(file);
-            command_status_ = L"Data saved successfully.";
-            Log(L"SaveData: Data saved successfully to " + file_path);
-        }
-        else
-        {
-            command_status_ = L"Error opening file for writing.";
-            Log(L"SaveData: Error opening file for writing: " + file_path);
-        }
-    }
-    else
+    if (FAILED(hr))
     {
         command_status_ = L"Error retrieving AppData path.";
         Log(L"SaveData: Error retrieving AppData path, hr = " + std::to_wstring(hr));
+        return;
+    }
+    const std::wstring directory = std::wstring(appdata_path) + L"\\CloudStreamingArgsDebugger";
+    CoTaskMemFree(appdata_path);
+
+    DWORD error_code = ERROR_SUCCESS;
+    // synced_fps_ is the value shown in the QR code.
+    switch (saved_data::Save(directory, static_cast<long long>(time(nullptr)), synced_fps_, error_code))
+    {
+    case saved_data::SaveResult::Ok:
+        command_status_ = L"Data saved successfully.";
+        Log(L"SaveData: Data saved successfully to " + saved_data::FilePath(directory));
+        break;
+    case saved_data::SaveResult::DirectoryError:
+        command_status_ = L"Error creating directory.";
+        Log(L"SaveData: Error creating directory, code = " + std::to_wstring(error_code));
+        break;
+    case saved_data::SaveResult::FileError:
+        command_status_ = L"Error opening file for writing.";
+        Log(L"SaveData: Error opening file for writing: " + saved_data::FilePath(directory));
+        break;
     }
 }
 
@@ -1255,37 +1244,24 @@ void ArgumentDebuggerWindow::ReadData()
 {
     PWSTR appdata_path = nullptr;
     HRESULT hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata_path);
-    if (SUCCEEDED(hr))
-    {
-        std::wstring folder_path = appdata_path;
-        CoTaskMemFree(appdata_path);
-        folder_path += L"\\CloudStreamingArgsDebugger";
-        std::wstring file_path = folder_path + L"\\saved_data.txt";
-        FILE* file = nullptr;
-        if (_wfopen_s(&file, file_path.c_str(), L"r, ccs=UTF-8") == 0 && file)
-        {
-            wchar_t buffer[256];
-            loaded_data_.clear();
-            // Read file contents line by line.
-            while (fgetws(buffer, 256, file))
-            {
-                loaded_data_ += buffer;
-            }
-            fclose(file);
-            command_status_ = L"Data loaded successfully.";
-            Log(L"ReadData: Data loaded successfully from " + file_path);
-        }
-        else
-        {
-            command_status_ = L"File not found.";
-            loaded_data_.clear();
-            Log(L"ReadData: File not found: " + file_path);
-        }
-    }
-    else
+    if (FAILED(hr))
     {
         command_status_ = L"Error retrieving AppData path.";
         Log(L"ReadData: Error retrieving AppData path, hr = " + std::to_wstring(hr));
+        return;
+    }
+    const std::wstring directory = std::wstring(appdata_path) + L"\\CloudStreamingArgsDebugger";
+    CoTaskMemFree(appdata_path);
+
+    if (saved_data::Read(directory, loaded_data_))
+    {
+        command_status_ = L"Data loaded successfully.";
+        Log(L"ReadData: Data loaded successfully from " + saved_data::FilePath(directory));
+    }
+    else
+    {
+        command_status_ = L"File not found.";
+        Log(L"ReadData: File not found: " + saved_data::FilePath(directory));
     }
 }
 
