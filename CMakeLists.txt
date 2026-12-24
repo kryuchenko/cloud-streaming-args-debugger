@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.18)
 project(CloudStreamingArgsDebugger LANGUAGES CXX)
 
 # Use C++20 project-wide. The GitHub Actions build.yml invokes cl with
@@ -10,6 +10,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Specify that this is a Win32 application with wWinMain entry point
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /SUBSYSTEM:WINDOWS")
+
+option(ENABLE_ASAN "Build with AddressSanitizer (MSVC)" OFF)
+if(MSVC AND ENABLE_ASAN)
+    # /RTC1, a CMake default for Debug, is not supported together with ASan.
+    string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+    add_compile_options("/fsanitize=address")
+    add_link_options("/INCREMENTAL:NO")
+endif()
 
 # Header paths
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
@@ -57,20 +65,12 @@ if(MSVC)
         "_UNICODE"
     )
     
-    # Enable runtime checks and sanitizers in Debug builds
+    # Extra checks in Debug builds (/RTC1 is already a CMake default there)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-        # Runtime error checks
         target_compile_options(cloud-streaming-args-debugger PRIVATE 
-            "/RTC1"      # Enable runtime checks
             "/GS"        # Buffer security check
             "/sdl"       # Enable additional security checks
         )
-        
-        # AddressSanitizer for MSVC (requires VS 2019 16.9+)
-        if(ENABLE_ASAN)
-            target_compile_options(cloud-streaming-args-debugger PRIVATE "/fsanitize=address")
-            # MSVC doesn't need link options for ASan, it's handled automatically
-        endif()
     endif()
 endif()
 

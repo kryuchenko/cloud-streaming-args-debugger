@@ -21,12 +21,8 @@ jobs:
         arch: x64
         
     - name: Download QR Code Generator Dependencies
-      run: |
-        echo "Downloading QrCodeGen library..."
-        curl -o qrcodegen.hpp https://raw.githubusercontent.com/nayuki/QR-Code-generator/master/cpp/qrcodegen.hpp
-        curl -o qrcodegen.cpp https://raw.githubusercontent.com/nayuki/QR-Code-generator/master/cpp/qrcodegen.cpp
-        echo "✅ Dependencies downloaded"
-      shell: cmd
+      shell: pwsh
+      run: ./scripts/fetch-qrcodegen.ps1
       
     - name: Check C++ Syntax (Windows)
       run: |

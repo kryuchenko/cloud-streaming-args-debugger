@@ -2,7 +2,7 @@
   "version": 3,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 15,
+    "minor": 21,
     "patch": 0
   },
   "configurePresets": [
@@ -81,7 +81,7 @@
         "stopOnFailure": true
       },
       "environment": {
-        "ASAN_OPTIONS": "halt_on_error=0:print_stats=1:check_initialization_order=1"
+        "ASAN_OPTIONS": "check_initialization_order=1:strict_string_checks=1:allocator_may_return_null=1"
       }
     }
   ]

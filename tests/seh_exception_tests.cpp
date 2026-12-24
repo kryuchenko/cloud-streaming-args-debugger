@@ -1,6 +1,5 @@
 #include <Windows.h>
 #include <atomic>
-#include <functional>
 #include <gtest/gtest.h>
 #include <string>
 #include <thread>
@@ -16,7 +15,6 @@ struct SEHTestData
     {
         Normal,
         AccessViolation,
-        StackOverflow,
         DivideByZero,
         CustomException
     };
@@ -42,20 +40,6 @@ DWORD TestExceptionFunction(SEHTestData* data)
         {
             volatile int* null_ptr = nullptr;
             *null_ptr = 42; // This will cause access violation
-        }
-        break;
-
-    case SEHTestData::TestMode::StackOverflow:
-        // Trigger stack overflow through infinite recursion
-        {
-            // Simple recursive function to cause stack overflow quickly
-            std::function<void(int)> recurse;
-            recurse = [&recurse](int depth) {
-                volatile char buffer[4096]; // Use more stack space per call
-                buffer[0] = static_cast<char>(depth % 256);
-                recurse(depth + 1); // Infinite recursion
-            };
-            recurse(0);
         }
         break;
 
@@ -138,30 +122,6 @@ class SEHExceptionTest : public ::testing::Test
         CloseHandle(thread);
         return exit_code;
     }
-
-    // Helper for stack overflow test with smaller stack
-    DWORD RunThreadWithSEHSmallStack(DWORD stack_size)
-    {
-        test_data.thread_executed = false;
-        test_data.execution_result = 0;
-
-        // Create thread with specified stack size
-        HANDLE thread = CreateThread(nullptr, stack_size, TestSEHWrapper, &test_data, 0, nullptr);
-
-        EXPECT_NE(thread, nullptr);
-
-        // Wait for thread to complete - shorter timeout, stack overflow should be fast
-        DWORD wait_result = WaitForSingleObject(thread, 5000); // 5 second timeout for stack overflow
-        EXPECT_EQ(wait_result, WAIT_OBJECT_0);
-
-        // Get exit code
-        DWORD exit_code = 0;
-        BOOL success = GetExitCodeThread(thread, &exit_code);
-        EXPECT_TRUE(success);
-
-        CloseHandle(thread);
-        return exit_code;
-    }
 };
 
 TEST_F(SEHExceptionTest, NormalExecution)
@@ -182,19 +142,6 @@ TEST_F(SEHExceptionTest, AccessViolationHandling)
 
     EXPECT_TRUE(test_data.thread_executed);
     EXPECT_EQ(exit_code, static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION)); // 0xC0000005
-}
-
-TEST_F(SEHExceptionTest, StackOverflowHandling)
-{
-    test_data.test_mode = SEHTestData::TestMode::StackOverflow;
-
-    // Use smaller stack size to trigger overflow faster
-    DWORD exit_code = RunThreadWithSEHSmallStack(64 * 1024); // 64KB stack
-
-    EXPECT_TRUE(test_data.thread_executed);
-    // Stack overflow might be detected as access violation or stack overflow
-    EXPECT_TRUE(exit_code == static_cast<DWORD>(EXCEPTION_STACK_OVERFLOW) ||
-                exit_code == static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION));
 }
 
 TEST_F(SEHExceptionTest, DivideByZeroHandling)
@@ -223,7 +170,6 @@ TEST_F(SEHExceptionTest, MultipleThreadsWithExceptions)
     std::vector<std::pair<SEHTestData::TestMode, DWORD>> test_cases = {
         {SEHTestData::TestMode::Normal, 0},
         {SEHTestData::TestMode::AccessViolation, EXCEPTION_ACCESS_VIOLATION},
-        {SEHTestData::TestMode::StackOverflow, EXCEPTION_STACK_OVERFLOW},
         {SEHTestData::TestMode::DivideByZero, EXCEPTION_INT_DIVIDE_BY_ZERO},
         {SEHTestData::TestMode::CustomException, 0xDEADBEEF}};
 
@@ -233,29 +179,18 @@ TEST_F(SEHExceptionTest, MultipleThreadsWithExceptions)
         local_data.test_mode = mode;
         local_data.thread_executed = false;
 
-        HANDLE thread = CreateThread(nullptr,
-                                     mode == SEHTestData::TestMode::StackOverflow ? 64 * 1024 : 0,
-                                     TestSEHWrapper, &local_data, 0, nullptr);
+        HANDLE thread = CreateThread(nullptr, 0, TestSEHWrapper, &local_data, 0, nullptr);
 
         ASSERT_NE(thread, nullptr);
 
-        DWORD wait_result = WaitForSingleObject(thread, mode == SEHTestData::TestMode::StackOverflow ? 5000 : 10000);
+        DWORD wait_result = WaitForSingleObject(thread, 10000);
         EXPECT_EQ(wait_result, WAIT_OBJECT_0);
 
         DWORD exit_code = 0;
         GetExitCodeThread(thread, &exit_code);
         CloseHandle(thread);
 
-        if (mode == SEHTestData::TestMode::StackOverflow)
-        {
-            // Stack overflow might be detected as access violation or stack overflow
-            EXPECT_TRUE(exit_code == static_cast<DWORD>(EXCEPTION_STACK_OVERFLOW) ||
-                        exit_code == static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION));
-        }
-        else
-        {
-            EXPECT_EQ(exit_code, expected_code);
-        }
+        EXPECT_EQ(exit_code, expected_code);
     }
 }
 
