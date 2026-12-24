@@ -46,12 +46,11 @@ Check out a preview of the application:
    - **Visual Studio 2022:** Install the "Desktop development with C++" and "Universal Windows Platform development" workloads.
    - **Windows SDK:** Latest version is recommended.
    - **DirectX:** Use either the DirectX SDK (June 2010) or a modern Windows SDK.
-   - **QrCodeGen Library:** Download `qrcodegen.hpp` and `qrcodegen.cpp` from [QrCodeGen by Nayuki](https://github.com/nayuki/QR-Code-generator) and place them in the same folder as the source file, or run `scripts/fetch-qrcodegen.ps1`, which downloads the version used by CI.
    - **vcpkg (for tests):** Optional, needed to install GoogleTest for running unit tests.
 
 2. **Setup:**
    - Create a new C++ project in Visual Studio.
-   - Add `cli_args_debugger.cpp`, `qrcodegen.hpp`, and `qrcodegen.cpp` to your project. (Note: The main source file retains its original name for compatibility)
+   - Add all `.cpp` files of the repository root and `third_party/qrcodegen/qrcodegen.cpp` to your project. (Note: The main source file retains its original name for compatibility)
    - Build the project (the code uses pragma directives to link the required DirectX libraries).
 
 3. **Command Line Build:**
@@ -63,7 +62,7 @@ Check out a preview of the application:
 
    # Compile with MSVC
    cl /O2 /MT /EHsc /std:c++20 /permissive- /I. /DUNICODE /D_UNICODE ^
-      cli_args_debugger.cpp audio_capture.cpp log_manager.cpp path_info.cpp saved_data.cpp seh_wrapper.cpp qrcodegen.cpp ^
+      cli_args_debugger.cpp audio_capture.cpp log_manager.cpp path_info.cpp saved_data.cpp seh_wrapper.cpp third_party/qrcodegen/qrcodegen.cpp ^
       /Fe:build/ArgumentDebugger.exe ^
       /Fo:build/ ^
       /link d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib ole32.lib avrt.lib user32.lib shell32.lib gdi32.lib propsys.lib winmm.lib psapi.lib

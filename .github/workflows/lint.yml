@@ -20,10 +20,6 @@ jobs:
       with:
         arch: x64
         
-    - name: Download QR Code Generator Dependencies
-      shell: pwsh
-      run: ./scripts/fetch-qrcodegen.ps1
-      
     - name: Check C++ Syntax (Windows)
       run: |
         echo "Checking cli_args_debugger.cpp..."

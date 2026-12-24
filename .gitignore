@@ -26,9 +26,5 @@ cmake_install.cmake
 # Temporary files
 *.tmp
 
-# QR Code generator source files (downloaded during build)
-qrcodegen.cpp
-qrcodegen.hpp
-
 # Local static-analysis artifacts
 /.analysis/
