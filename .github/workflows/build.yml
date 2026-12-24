@@ -34,6 +34,10 @@ jobs:
            /Fe:build\cloud-streaming-args-debugger.exe ^
            /Fo:obj\ ^
            /link d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib ole32.lib avrt.lib user32.lib shell32.lib gdi32.lib propsys.lib winmm.lib psapi.lib
+    - name: Smoke test
+      shell: pwsh
+      timeout-minutes: 3
+      run: ./tests/smoke_test.ps1 -Exe build\cloud-streaming-args-debugger.exe
     - name: Package into zip
       shell: pwsh
       run: |
