@@ -21,18 +21,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/../build/
 # Define test sources
 set(TEST_SOURCES
     cli_args_tests.cpp
-    path_utils_tests.cpp
-    qr_code_tests.cpp
     qr_payload_tests.cpp
-    audio_tests.cpp
     audio_peak_tests.cpp
     logging_tests.cpp
     data_persistence_tests.cpp
     string_conversion_tests.cpp
-    seh_exception_tests.cpp
     fps_calculation_tests.cpp
-    memory_safety_tests.cpp
-    buffer_safety_tests.cpp
     path_info_tests.cpp
 )
 
@@ -96,3 +90,15 @@ target_include_directories(cli_args_tests PRIVATE ".." ${CMAKE_CURRENT_SOURCE_DI
 # so a crash is reported by name and does not hide the remaining tests.
 include(GoogleTest)
 gtest_discover_tests(cli_args_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 60)
+
+# The SEH wrapper is tested in its own executable, because the test supplies its
+# own AudioCapture::ThreadMain and LogSEH in place of the real ones.
+add_executable(seh_wrapper_tests seh_exception_tests.cpp ../seh_wrapper.cpp)
+target_link_libraries(seh_wrapper_tests PRIVATE GTest::gtest GTest::gtest_main)
+target_include_directories(seh_wrapper_tests PRIVATE ..)
+if(MSVC)
+    target_compile_options(seh_wrapper_tests PRIVATE "/EHsc")
+    target_compile_definitions(seh_wrapper_tests PRIVATE "UNICODE" "_UNICODE")
+    set_target_properties(seh_wrapper_tests PROPERTIES LINK_FLAGS "/SUBSYSTEM:CONSOLE")
+endif()
+gtest_discover_tests(seh_wrapper_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 60)

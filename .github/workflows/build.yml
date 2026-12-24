@@ -177,8 +177,7 @@ jobs:
       shell: pwsh
       run: |
         cd build-sanitizer
-        # allocator_may_return_null: a test expects a huge nothrow allocation to fail.
-        $env:ASAN_OPTIONS = "check_initialization_order=1:strict_string_checks=1:allocator_may_return_null=1"
+        $env:ASAN_OPTIONS = "check_initialization_order=1:strict_string_checks=1"
         ctest -C Debug --output-on-failure --no-tests=error
       
     - name: Upload sanitizer test results
@@ -186,4 +185,6 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: memory-safety-test-results
-        path: build-sanitizer/tests
+        path: |
+          build/tests
+          build-sanitizer/Testing/Temporary

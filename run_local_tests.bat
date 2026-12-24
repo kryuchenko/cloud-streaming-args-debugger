@@ -16,7 +16,7 @@ if errorlevel 1 goto error
 :: Build tests
 echo.
 echo Building tests...
-cmake --build . --config Debug --target cli_args_tests
+cmake --build . --config Debug --target cli_args_tests seh_wrapper_tests
 if errorlevel 1 goto error
 
 :: Run tests
@@ -24,6 +24,8 @@ echo.
 echo Running tests...
 cd tests
 cli_args_tests.exe
+if errorlevel 1 goto error
+seh_wrapper_tests.exe
 if errorlevel 1 goto error
 
 echo.

@@ -2,40 +2,21 @@
 
 This directory contains comprehensive unit tests for the DirectX Args Debugger application.
 
-## Test Categories
+## What is covered
 
-1. **cli_args_tests.cpp** - Tests for command line argument formatting and display
-   - Empty arguments handling
-   - Single and multiple arguments
-   - Arguments with spaces and special characters
-   - Unicode argument support
-   - Path formatting with quotes
+Tests call the application's own code; do not add tests for copies of it, for
+Windows API or for the standard library.
 
-2. **path_utils_tests.cpp** - Tests for path and system information utilities
-   - Executable path retrieval
-   - Current directory detection
-   - Windows system directories
-   - AppData and temp paths
-   - Relative path calculation
-   - OS version detection
-   - Wine/Proton detection
-
-3. **qr_code_tests.cpp** - Tests for QR code generation
-   - Basic QR code generation
-   - Data format validation
-   - Unicode data handling
-   - Bitmap scaling
-   - Update frequency logic
-   - FPS synchronization
-
-4. **audio_tests.cpp** - Tests for audio capture functionality
-   - COM initialization
-   - Audio device enumeration
-   - Audio level calculations (16/24/32-bit PCM, float)
-   - Level smoothing algorithm
-   - Stereo visualization
-   - Thread safety with atomics
-   - Event handle operations
+- **cli_args_tests.cpp** - formatting of the argument list shown on screen
+- **qr_payload_tests.cpp** - contents of the QR code, size limit, UTF-8 cut
+- **audio_peak_tests.cpp** - audio format detection and peak level
+- **path_info_tests.cpp** - paths, OS and Wine/Proton detection
+- **logging_tests.cpp** - log file
+- **string_conversion_tests.cpp** - UTF-16 to UTF-8 conversion
+- **data_persistence_tests.cpp** - the `save` and `read` commands
+- **fps_calculation_tests.cpp** - frame timing
+- **seh_exception_tests.cpp** - exception handling around the audio thread (separate executable, `seh_wrapper_tests`)
+- **smoke_test.ps1** - starts the built application and closes it in every supported way
 
 ## Running Tests Locally
 
@@ -48,9 +29,10 @@ run_local_tests.bat
 ```batch
 cd build
 cmake ..
-cmake --build . --config Debug --target cli_args_tests
+cmake --build . --config Debug --target cli_args_tests seh_wrapper_tests
 cd tests
 cli_args_tests.exe
+seh_wrapper_tests.exe
 ```
 
 ### Using CMake and vcpkg:

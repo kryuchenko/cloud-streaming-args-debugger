@@ -41,6 +41,25 @@ TEST(QrPayloadTest, OneByteOverIsCutAndMarked)
     EXPECT_NO_THROW(QrCode::encodeText(payload.c_str(), QrCode::Ecc::MEDIUM));
 }
 
+TEST(QrPayloadTest, EncodedCodeHasTheFinderPattern)
+{
+    const QrCode qr = QrCode::encodeText(qr_payload::Build(kTime, 60, {"--a=1"}).c_str(), QrCode::Ecc::MEDIUM);
+    // Top left corner: black ring, white ring, black centre.
+    EXPECT_TRUE(qr.getModule(0, 0));
+    EXPECT_FALSE(qr.getModule(1, 1));
+    EXPECT_TRUE(qr.getModule(3, 3));
+}
+
+TEST(QrPayloadTest, TruncateUtf8KeepsWholeCharacters)
+{
+    const std::string emoji = "\xF0\x9F\x8E\xAE";
+    const std::string text = emoji + "b";
+    for (std::size_t limit = 0; limit < 4; ++limit)
+        EXPECT_EQ(qr_payload::TruncateUtf8(text, limit), "") << limit;
+    EXPECT_EQ(qr_payload::TruncateUtf8(text, 4), emoji);
+    EXPECT_EQ(qr_payload::TruncateUtf8(text, 5), text);
+}
+
 TEST(QrPayloadTest, CutNeverSplitsAUtf8Character)
 {
     // Shift the cut point across every byte of a 4-byte character.
