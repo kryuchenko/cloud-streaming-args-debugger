@@ -814,8 +814,10 @@ void ArgumentDebuggerWindow::CreateShadersAndGeometry()
 
 void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
 {
-    // Update the QR code no more than once every 5 seconds.
-    if (last_qr_update_time_ != 0 && current_time - last_qr_update_time_ < 5000)
+    // Update the QR code once every 5 seconds, but replace the first one, which
+    // has no FPS yet, after a second.
+    const ULONGLONG interval = synced_fps_ == 0 ? 1000 : 5000;
+    if (last_qr_update_time_ != 0 && current_time - last_qr_update_time_ < interval)
         return;
     last_qr_update_time_ = current_time;
 
