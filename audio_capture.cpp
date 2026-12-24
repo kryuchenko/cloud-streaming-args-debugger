@@ -43,8 +43,10 @@ extern "C" DWORD WINAPI RawAudioThreadWithSEH(LPVOID param) noexcept;
 namespace audio_capture::detail
 {
 
-// Resolve tag / bits-per-sample for WAVEFORMATEXTENSIBLE, falling back to
-// the base WAVEFORMATEX fields for plain PCM/IEEE_FLOAT streams.
+// Resolve the tag of WAVEFORMATEXTENSIBLE, falling back to the base WAVEFORMATEX
+// fields for plain PCM/IEEE_FLOAT streams. wValidBitsPerSample is not used: it
+// is only the precision. Samples take wBitsPerSample in memory with the valid
+// bits at the top, so 24 bits in a 32-bit container read as 32-bit PCM.
 SampleFormat ResolveFormat(const WAVEFORMATEX* mix)
 {
     SampleFormat sf{mix->wFormatTag, mix->wBitsPerSample, mix->nChannels};
@@ -60,15 +62,11 @@ SampleFormat ResolveFormat(const WAVEFORMATEX* mix)
                 sf.tag = WAVE_FORMAT_PCM;
             else
                 Log(L"Unknown SubFormat GUID in WAVE_FORMAT_EXTENSIBLE");
-
-            sf.bps =
-                wfex->Samples.wValidBitsPerSample ? wfex->Samples.wValidBitsPerSample : wfex->Format.wBitsPerSample;
         }
         else
         {
             Log(L"WAVE_FORMAT_EXTENSIBLE with invalid cbSize: " + std::to_wstring(mix->cbSize));
             sf.tag = WAVE_FORMAT_PCM;
-            sf.bps = mix->wBitsPerSample;
         }
     }
     if (sf.channels == 0)
@@ -79,13 +77,13 @@ SampleFormat ResolveFormat(const WAVEFORMATEX* mix)
     return sf;
 }
 
-float PeakFloat32(const BYTE* data, UINT32 total_samples)
+float PeakFloat32(const BYTE* data, UINT32 count, UINT32 stride)
 {
     float peak = 0.f;
     const auto* samples = reinterpret_cast<const float*>(data);
-    for (UINT32 i = 0; i < total_samples; ++i)
+    for (UINT32 i = 0; i < count; ++i)
     {
-        float v = samples[i];
+        float v = samples[static_cast<size_t>(i) * stride];
         if (v < 0)
             v = -v;
         if (v > peak)
@@ -94,13 +92,13 @@ float PeakFloat32(const BYTE* data, UINT32 total_samples)
     return peak;
 }
 
-float PeakPcm16(const BYTE* data, UINT32 total_samples)
+float PeakPcm16(const BYTE* data, UINT32 count, UINT32 stride)
 {
     float peak = 0.f;
     const auto* samples = reinterpret_cast<const int16_t*>(data);
-    for (UINT32 i = 0; i < total_samples; ++i)
+    for (UINT32 i = 0; i < count; ++i)
     {
-        float v = samples[i] / 32768.0f;
+        float v = samples[static_cast<size_t>(i) * stride] / 32768.0f;
         if (v < 0)
             v = -v;
         if (v > peak)
@@ -109,13 +107,14 @@ float PeakPcm16(const BYTE* data, UINT32 total_samples)
     return peak;
 }
 
-float PeakPcm24(const BYTE* data, UINT32 total_samples)
+float PeakPcm24(const BYTE* data, UINT32 count, UINT32 stride)
 {
     float peak = 0.f;
     const auto* p = reinterpret_cast<const uint8_t*>(data);
-    for (UINT32 i = 0; i < total_samples; ++i)
+    for (UINT32 i = 0; i < count; ++i)
     {
-        int32_t sample = (p[3 * i] << 8) | (p[3 * i + 1] << 16) | (p[3 * i + 2] << 24);
+        const uint8_t* s = p + static_cast<size_t>(i) * stride * 3;
+        int32_t sample = (s[0] << 8) | (s[1] << 16) | (s[2] << 24);
         sample >>= 8;
         float v = sample / 8388608.0f;
         if (v < 0)
@@ -126,13 +125,13 @@ float PeakPcm24(const BYTE* data, UINT32 total_samples)
     return peak;
 }
 
-float PeakPcm32(const BYTE* data, UINT32 total_samples)
+float PeakPcm32(const BYTE* data, UINT32 count, UINT32 stride)
 {
     float peak = 0.f;
     const auto* samples = reinterpret_cast<const int32_t*>(data);
-    for (UINT32 i = 0; i < total_samples; ++i)
+    for (UINT32 i = 0; i < count; ++i)
     {
-        float v = samples[i] / 2147483648.0f;
+        float v = samples[static_cast<size_t>(i) * stride] / 2147483648.0f;
         if (v < 0)
             v = -v;
         if (v > peak)
@@ -141,19 +140,35 @@ float PeakPcm32(const BYTE* data, UINT32 total_samples)
     return peak;
 }
 
-float PeakForFormat(const SampleFormat& sf, const BYTE* data, UINT32 total_samples)
+bool IsSupported(const SampleFormat& sf)
 {
-    if (sf.tag == WAVE_FORMAT_IEEE_FLOAT && sf.bps == 32)
-        return PeakFloat32(data, total_samples);
-    if (sf.tag == WAVE_FORMAT_PCM && sf.bps == 16)
-        return PeakPcm16(data, total_samples);
-    if (sf.tag == WAVE_FORMAT_PCM && sf.bps == 24)
-        return PeakPcm24(data, total_samples);
-    if (sf.tag == WAVE_FORMAT_PCM && sf.bps == 32)
-        return PeakPcm32(data, total_samples);
+    if (sf.tag == WAVE_FORMAT_IEEE_FLOAT)
+        return sf.bps == 32;
+    return sf.tag == WAVE_FORMAT_PCM && (sf.bps == 16 || sf.bps == 24 || sf.bps == 32);
+}
 
-    Log(L"Unsupported audio format: tag=" + std::to_wstring(sf.tag) + L", bps=" + std::to_wstring(sf.bps));
-    return 0.f;
+float PeakForFormat(const SampleFormat& sf, const BYTE* data, UINT32 count, UINT32 stride)
+{
+    if (!IsSupported(sf))
+        return 0.f;
+    if (sf.tag == WAVE_FORMAT_IEEE_FLOAT)
+        return PeakFloat32(data, count, stride);
+    if (sf.bps == 16)
+        return PeakPcm16(data, count, stride);
+    if (sf.bps == 24)
+        return PeakPcm24(data, count, stride);
+    return PeakPcm32(data, count, stride);
+}
+
+ChannelPeaks PacketPeaks(const SampleFormat& sf, const BYTE* data, UINT32 frames, bool silent)
+{
+    ChannelPeaks peaks{};
+    if (silent || !data)
+        return peaks;
+    const size_t sample_bytes = sf.bps / 8;
+    for (size_t channel = 0; channel < peaks.size() && channel < sf.channels; ++channel)
+        peaks[channel] = PeakForFormat(sf, data + channel * sample_bytes, frames, sf.channels);
+    return peaks;
 }
 
 } // namespace audio_capture::detail
@@ -198,6 +213,10 @@ bool AudioCapture::Initialize()
                 "IAudioClient activate failed");
 
         AC_CALL(audio_client_->GetMixFormat(&mix_format_), "GetMixFormat failed");
+        format_ = audio_capture::detail::ResolveFormat(mix_format_);
+        if (!audio_capture::detail::IsSupported(format_))
+            Log(L"Unsupported audio format, level stays at 0: tag=" + std::to_wstring(format_.tag) + L", bps=" +
+                std::to_wstring(format_.bps));
 
         // 100ms buffer for smoother level visualisation.
         REFERENCE_TIME buf_dur = 100 * 10000;
@@ -283,14 +302,19 @@ DWORD AudioCapture::ThreadMain()
         if (!mm_handle)
             Log(L"Warning: AvSetMmThreadCharacteristicsW failed");
 
-        audio_client_->Start();
-        Log(L"Audio capture thread started");
+        hr = audio_client_->Start();
+        bool device_ok = SUCCEEDED(hr);
+        if (device_ok)
+            Log(L"Audio capture thread started");
+        else
+            Log(L"Audio capture failed to start, hr=" + std::to_wstring(hr));
 
-        while (thread_running_.load())
+        while (device_ok && thread_running_.load())
         {
             DWORD wait = WaitForSingleObject(audio_event_, 200);
             if (wait == WAIT_TIMEOUT)
             {
+                ResetLevels(); // nothing is arriving, do not freeze the meter
                 static ULONGLONG last_timeout_log = 0;
                 ULONGLONG now = GetTickCount64();
                 if (now - last_timeout_log > 30000)
@@ -304,7 +328,7 @@ DWORD AudioCapture::ThreadMain()
                 Log(L"Audio thread: wait failed, code=" + std::to_wstring(wait));
             }
 
-            PollOnce();
+            device_ok = PollOnce();
         }
 
         audio_client_->Stop();
@@ -318,6 +342,7 @@ DWORD AudioCapture::ThreadMain()
     {
         Log(L"Audio thread: unknown exception");
     }
+    OnCaptureLost();
 
     if (mm_handle)
         AvRevertMmThreadCharacteristics(mm_handle);
@@ -325,22 +350,26 @@ DWORD AudioCapture::ThreadMain()
     return 0;
 }
 
-void AudioCapture::PollOnce()
+bool AudioCapture::PollOnce()
 {
+    const auto device_lost = [](HRESULT result)
+    { return result == AUDCLNT_E_DEVICE_INVALIDATED || result == AUDCLNT_E_SERVICE_NOT_RUNNING; };
+
     try
     {
         if (!thread_running_.load() || !capture_client_)
-            return;
+            return true;
 
         UINT32 pkt_len = 0;
         HRESULT hr = capture_client_->GetNextPacketSize(&pkt_len);
         if (FAILED(hr))
         {
             Log(L"PollMicrophone: Initial GetNextPacketSize failed, hr=0x" + std::to_wstring(hr));
-            return;
+            ResetLevels();
+            return !device_lost(hr);
         }
         if (pkt_len == 0)
-            return;
+            return true;
 
         while (pkt_len > 0)
         {
@@ -351,10 +380,12 @@ void AudioCapture::PollOnce()
             if (FAILED(hr))
             {
                 Log(L"PollMicrophone: GetBuffer failed, hr=0x" + std::to_wstring(hr));
-                break;
+                ResetLevels();
+                return !device_lost(hr);
             }
 
-            if (!data || frames == 0)
+            const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+            if (frames == 0 || (!data && !silent))
             {
                 Log(L"PollMicrophone: Invalid buffer — data=" + std::wstring(data ? L"valid" : L"NULL") + L", frames=" +
                     std::to_wstring(frames));
@@ -362,9 +393,9 @@ void AudioCapture::PollOnce()
                 break;
             }
 
-            float peak = ComputePeak(data, frames, flags);
-            float current_level = mic_level_.load();
-            mic_level_.store(current_level * 0.5f + peak * 0.5f);
+            const auto peaks = audio_capture::detail::PacketPeaks(format_, data, frames, silent);
+            for (size_t i = 0; i < peaks.size(); ++i)
+                levels_[i].store(levels_[i].load() * 0.5f + peaks[i] * 0.5f);
 
             if (!thread_running_.load())
             {
@@ -377,7 +408,8 @@ void AudioCapture::PollOnce()
             if (FAILED(hr))
             {
                 Log(L"PollMicrophone: ReleaseBuffer failed, hr=0x" + std::to_wstring(hr));
-                break;
+                ResetLevels();
+                return !device_lost(hr);
             }
 
             if (!thread_running_.load())
@@ -390,7 +422,8 @@ void AudioCapture::PollOnce()
             if (FAILED(hr))
             {
                 Log(L"PollMicrophone: GetNextPacketSize failed after processing, hr=0x" + std::to_wstring(hr));
-                break;
+                ResetLevels();
+                return !device_lost(hr);
             }
         }
     }
@@ -402,23 +435,5 @@ void AudioCapture::PollOnce()
     {
         Log(L"PollMicrophone: unknown exception");
     }
-}
-
-float AudioCapture::ComputePeak(const BYTE* data, UINT32 frames, DWORD flags) const
-{
-    if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data || !mix_format_)
-        return 0.f;
-
-    using namespace audio_capture::detail;
-    const SampleFormat sf = ResolveFormat(mix_format_);
-
-    UINT64 total64 = static_cast<UINT64>(frames) * static_cast<UINT64>(sf.channels);
-    if (total64 > UINT32_MAX)
-    {
-        Log(L"Sample count overflow: " + std::to_wstring(total64));
-        return 0.f;
-    }
-    const UINT32 total_samples = static_cast<UINT32>(total64);
-
-    return PeakForFormat(sf, data, total_samples);
+    return true;
 }

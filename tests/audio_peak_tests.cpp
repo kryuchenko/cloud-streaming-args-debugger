@@ -24,6 +24,8 @@
 
 #include "../audio_capture.hpp"
 
+using audio_capture::detail::IsSupported;
+using audio_capture::detail::PacketPeaks;
 using audio_capture::detail::PeakFloat32;
 using audio_capture::detail::PeakForFormat;
 using audio_capture::detail::PeakPcm16;
@@ -54,6 +56,18 @@ std::vector<BYTE> BytesFromInt32s(std::initializer_list<int32_t> values)
     std::vector<BYTE> bytes(values.size() * sizeof(int32_t));
     std::memcpy(bytes.data(), std::data(values), bytes.size());
     return bytes;
+}
+
+WAVEFORMATEXTENSIBLE ExtensiblePcm(WORD channels, WORD container_bits, WORD valid_bits)
+{
+    WAVEFORMATEXTENSIBLE wfex{};
+    wfex.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    wfex.Format.nChannels = channels;
+    wfex.Format.wBitsPerSample = container_bits;
+    wfex.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    wfex.Samples.wValidBitsPerSample = valid_bits;
+    wfex.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    return wfex;
 }
 
 // 24-bit PCM is stored as three little-endian bytes per sample.
@@ -250,24 +264,41 @@ TEST(ResolveFormat, UnwrapsExtensibleFloat32)
     EXPECT_EQ(sf.channels, 2u);
 }
 
-TEST(ResolveFormat, UnwrapsExtensiblePcmWithValidBits)
+TEST(ResolveFormat, SampleSizeIsTheContainerNotTheValidBits)
 {
-    // Device declares a 32-bit container with only 24 valid bits (common on
-    // pro audio cards). ResolveFormat should prefer wValidBitsPerSample.
-    WAVEFORMATEXTENSIBLE wfex{};
-    wfex.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    wfex.Format.nChannels = 2;
-    wfex.Format.wBitsPerSample = 32;
-    wfex.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
-    wfex.Samples.wValidBitsPerSample = 24;
-    wfex.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    const struct
+    {
+        WORD container;
+        WORD valid;
+    } cases[] = {{32, 24}, {24, 20}, {32, 0}};
 
-    auto sf = ResolveFormat(reinterpret_cast<const WAVEFORMATEX*>(&wfex));
-    EXPECT_EQ(sf.tag, WAVE_FORMAT_PCM);
-    EXPECT_EQ(sf.bps, 24);
+    for (const auto& c : cases)
+    {
+        const auto wfex = ExtensiblePcm(2, c.container, c.valid);
+        const auto sf = ResolveFormat(&wfex.Format);
+        EXPECT_EQ(sf.tag, WAVE_FORMAT_PCM);
+        EXPECT_EQ(sf.bps, c.container) << c.valid;
+    }
 }
 
-TEST(ResolveFormat, ExtensibleWithZeroChannelsDefaultsToMono)
+TEST(ResolveFormat, TruncatedExtensibleIsTreatedAsPlainPcm)
+{
+    auto wfex = ExtensiblePcm(2, 16, 16);
+    wfex.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT; // must not be read
+    wfex.Format.cbSize -= 1;
+    const auto sf = ResolveFormat(&wfex.Format);
+    EXPECT_EQ(sf.tag, WAVE_FORMAT_PCM);
+    EXPECT_EQ(sf.bps, 16);
+}
+
+TEST(ResolveFormat, UnknownSubFormatIsUnsupported)
+{
+    auto wfex = ExtensiblePcm(2, 16, 16);
+    wfex.SubFormat = GUID{};
+    EXPECT_FALSE(IsSupported(ResolveFormat(&wfex.Format)));
+}
+
+TEST(ResolveFormat, ZeroChannelsDefaultsToMono)
 {
     WAVEFORMATEX mix{};
     mix.wFormatTag = WAVE_FORMAT_PCM;
@@ -276,4 +307,66 @@ TEST(ResolveFormat, ExtensibleWithZeroChannelsDefaultsToMono)
 
     auto sf = ResolveFormat(&mix);
     EXPECT_EQ(sf.channels, 1u);
+}
+
+// ---------------------------------------------------------------------------
+// PacketPeaks — separate level for each channel of an interleaved packet
+// ---------------------------------------------------------------------------
+
+TEST(PacketPeaks, Pcm24In32BitContainer)
+{
+    // Valid bits are at the top: the low byte of every sample is zero.
+    const auto wfex = ExtensiblePcm(2, 32, 24);
+    const auto buf = BytesFromInt32s({0x10000000, 0, 0, -0x40000000, 0x20000000, 0});
+    const auto peaks = PacketPeaks(ResolveFormat(&wfex.Format), buf.data(), 3, false);
+    EXPECT_NEAR(peaks[0], 0.25f, 1e-6f);
+    EXPECT_NEAR(peaks[1], 0.5f, 1e-6f);
+}
+
+TEST(PacketPeaks, Pcm20In24BitContainer)
+{
+    const auto wfex = ExtensiblePcm(2, 24, 20);
+    const auto buf = Bytes24FromInt32s({0x200000, 0, 0, -0x400000});
+    const auto peaks = PacketPeaks(ResolveFormat(&wfex.Format), buf.data(), 2, false);
+    EXPECT_NEAR(peaks[0], 0.25f, 1e-6f);
+    EXPECT_NEAR(peaks[1], 0.5f, 1e-6f);
+}
+
+TEST(PacketPeaks, MonoUsesOnlyTheFirstLevel)
+{
+    const auto buf = BytesFromFloats({0.1f, -0.7f, 0.2f});
+    const auto peaks = PacketPeaks({WAVE_FORMAT_IEEE_FLOAT, 32, 1}, buf.data(), 3, false);
+    EXPECT_FLOAT_EQ(peaks[0], 0.7f);
+    EXPECT_FLOAT_EQ(peaks[1], 0.f);
+}
+
+TEST(PacketPeaks, StereoChannelsAreIndependent)
+{
+    const auto buf = BytesFromInt16s({0, 8192, 0, -16384, 0, 0});
+    const auto peaks = PacketPeaks({WAVE_FORMAT_PCM, 16, 2}, buf.data(), 3, false);
+    EXPECT_FLOAT_EQ(peaks[0], 0.f);
+    EXPECT_FLOAT_EQ(peaks[1], 0.5f);
+}
+
+TEST(PacketPeaks, SixChannelsMeterTheFirstTwo)
+{
+    const auto buf = BytesFromFloats({0.1f, 0.2f, 0.9f, 0.9f, 0.9f, 0.9f, 0.3f, 0.1f, 0.9f, 0.9f, 0.9f, 0.9f});
+    const auto peaks = PacketPeaks({WAVE_FORMAT_IEEE_FLOAT, 32, 6}, buf.data(), 2, false);
+    EXPECT_FLOAT_EQ(peaks[0], 0.3f);
+    EXPECT_FLOAT_EQ(peaks[1], 0.2f);
+}
+
+TEST(PacketPeaks, SilentPacketIgnoresItsData)
+{
+    const auto buf = BytesFromFloats({0.9f, 0.9f});
+    const SampleFormat sf{WAVE_FORMAT_IEEE_FLOAT, 32, 2};
+    EXPECT_FLOAT_EQ(PacketPeaks(sf, buf.data(), 1, true)[0], 0.f);
+    EXPECT_FLOAT_EQ(PacketPeaks(sf, nullptr, 1, true)[0], 0.f);
+}
+
+TEST(PacketPeaks, UnsupportedFormatAndEmptyPacketGiveZero)
+{
+    const std::vector<BYTE> buf(16, 0x7F);
+    EXPECT_FLOAT_EQ(PacketPeaks({WAVE_FORMAT_IEEE_FLOAT, 64, 2}, buf.data(), 1, false)[0], 0.f);
+    EXPECT_FLOAT_EQ(PacketPeaks({WAVE_FORMAT_PCM, 16, 2}, buf.data(), 0, false)[0], 0.f);
 }

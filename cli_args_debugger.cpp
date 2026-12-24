@@ -1020,12 +1020,13 @@ void ArgumentDebuggerWindow::RenderVolumeMeter(const D2D1_SIZE_F& size)
         return;
     }
 
-    const float level = audio_capture_.Level();
+    const UINT32 channels = audio_capture_.Channels();
+    const size_t bars = channels >= 2 ? 2 : 1;
 
     constexpr float bar_w = 30.0f;
     constexpr float bar_h = 150.0f;
     constexpr float spacing = 15.0f;
-    const float total_width = bar_w * 2 + spacing;
+    const float total_width = bars == 2 ? bar_w * 2 + spacing : bar_w;
     const float x0 = size.width - kMargin - total_width;
     const float y0 = size.height - kMargin - bar_h;
 
@@ -1043,26 +1044,19 @@ void ArgumentDebuggerWindow::RenderVolumeMeter(const D2D1_SIZE_F& size)
     d2d_render_target_->DrawText(dev_title.c_str(), static_cast<UINT32>(dev_title.size()), small_text_format_.Get(),
                                  D2D1::RectF(devLeft, devTop, devRight, devBottom), white_brush_.Get());
 
-    // Left channel bar.
-    const float left_filled = bar_h * level;
-    d2d_render_target_->DrawRectangle(D2D1::RectF(x0, y0, x0 + bar_w, y0 + bar_h), white_brush_.Get(), 2.0f);
-    d2d_render_target_->FillRectangle(D2D1::RectF(x0, y0 + (bar_h - left_filled), x0 + bar_w, y0 + bar_h),
-                                      green_brush_.Get());
-
-    // Right channel bar — slight variation for visual distinction from mono.
-    const float right_level = level * 0.9f;
-    const float right_filled = bar_h * right_level;
-    const float right_x = x0 + bar_w + spacing;
-    d2d_render_target_->DrawRectangle(D2D1::RectF(right_x, y0, right_x + bar_w, y0 + bar_h), white_brush_.Get(), 2.0f);
-    d2d_render_target_->FillRectangle(D2D1::RectF(right_x, y0 + (bar_h - right_filled), right_x + bar_w, y0 + bar_h),
-                                      green_brush_.Get());
-
-    const std::wstring left_label = L"L";
-    const std::wstring right_label = L"R";
-    d2d_render_target_->DrawText(left_label.c_str(), static_cast<UINT32>(left_label.size()), text_format_.Get(),
-                                 D2D1::RectF(x0, y0 - 30.0f, x0 + bar_w, y0), yellow_brush_.Get());
-    d2d_render_target_->DrawText(right_label.c_str(), static_cast<UINT32>(right_label.size()), text_format_.Get(),
-                                 D2D1::RectF(right_x, y0 - 30.0f, right_x + bar_w, y0), yellow_brush_.Get());
+    // One bar per channel. With more than two channels only the first two are
+    // shown, numbered, because they need not be left and right.
+    const wchar_t* const labels[2] = {channels == 1 ? L"M" : channels == 2 ? L"L" : L"1", channels == 2 ? L"R" : L"2"};
+    for (size_t i = 0; i < bars; ++i)
+    {
+        const float x = x0 + static_cast<float>(i) * (bar_w + spacing);
+        const float filled = bar_h * (std::min)(audio_capture_.Level(i), 1.0f);
+        d2d_render_target_->DrawRectangle(D2D1::RectF(x, y0, x + bar_w, y0 + bar_h), white_brush_.Get(), 2.0f);
+        d2d_render_target_->FillRectangle(D2D1::RectF(x, y0 + (bar_h - filled), x + bar_w, y0 + bar_h),
+                                          green_brush_.Get());
+        d2d_render_target_->DrawText(labels[i], 1, text_format_.Get(), D2D1::RectF(x, y0 - 30.0f, x + bar_w, y0),
+                                     yellow_brush_.Get());
+    }
 }
 
 bool ArgumentDebuggerWindow::EndOverlay()
