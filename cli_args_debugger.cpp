@@ -28,6 +28,7 @@
 #include <atomic>
 #include <audioclient.h>
 #include <avrt.h> // For AvSetMmThreadCharacteristics
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -38,6 +39,7 @@
 #include <dwrite.h>
 #include <excpt.h> // For SEH exception handling
 #include <fstream>
+#include <future>
 #include <iomanip> // For setw/setfill
 #include <knownfolders.h>
 #include <mmdeviceapi.h>
@@ -141,6 +143,12 @@ constexpr const wchar_t* kWindowCaption = L"Cloud Streaming Args Debugger";
 
 constexpr const wchar_t* kPrompt = L"Commands: args, logs, path, memory, save, read, sound, exit";
 
+std::int64_t NowMicroseconds()
+{
+    using namespace std::chrono;
+    return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 D2D1_RECT_F ToRect(const layout::Box& box)
 {
     return D2D1::RectF(static_cast<float>(box.x), static_cast<float>(box.y), static_cast<float>(box.right()),
@@ -182,6 +190,7 @@ class ArgumentDebuggerWindow
     int RunMessageLoop();
     void OnCharInput(wchar_t ch);
     void OnDestroy();
+    void UpdateFramePacing();
     bool is_running() const
     {
         return is_running_;
@@ -205,6 +214,7 @@ class ArgumentDebuggerWindow
     void RenderPanel();
     void RenderInput();
     void RenderQrBitmap();
+    void RenderFrameStats();
     void RenderVolumeMeter();
     // Text that does not fit into the box is clipped.
     void DrawString(const std::wstring& text, IDWriteTextFormat* format, const layout::Box& box, ID2D1Brush* brush);
@@ -216,6 +226,7 @@ class ArgumentDebuggerWindow
   private:
     // Update QR code – here we add the FPS synchronization logic.
     void UpdateQrCode(ULONGLONG current_time);
+    void CreateQrBitmap(const qr_image::Image& image);
 
     // Methods for file operations (saving/loading data)
     void SaveData();
@@ -244,7 +255,8 @@ class ArgumentDebuggerWindow
 
     HWND window_handle_ = nullptr;
     bool is_running_ = true;
-    ULONGLONG last_time_ = 0;
+    FrameStats frame_stats_;
+    FramePacing frame_pacing_ = PacingFor(60, true);
     float rotation_angle_ = 0.0f;
     std::wstring user_input_;
     std::vector<std::wstring> args_;
@@ -255,13 +267,12 @@ class ArgumentDebuggerWindow
     std::wstring panel_text_;
     layout::Screen layout_{};
 
-    // Variables for FPS and QR code
-    float current_fps_ = 0.0f;
     // Adding a variable for "synchronized" FPS,
     // which will be the same as what is shown in the QR code.
     int synced_fps_ = 0;
 
     ULONGLONG last_qr_update_time_ = 0;
+    std::future<qr_image::Image> next_qr_; // valid while a QR code is being drawn
     ComPtr<ID2D1Bitmap> qr_bitmap_;
 
     // Direct2D and DirectWrite objects
@@ -386,12 +397,30 @@ void ArgumentDebuggerWindow::Initialize(HINSTANCE h_instance, int cmd_show, cons
     InitializeDevice();
 }
 
+// Called at the start and whenever the display mode changes.
+void ArgumentDebuggerWindow::UpdateFramePacing()
+{
+    // Skip VSync under Wine/Proton — blocking Present on Wine can starve the
+    // whole message loop, producing reported FPS in the single digits.
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const bool is_wine = ntdll && GetProcAddress(ntdll, "wine_get_version");
+
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    const bool known = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) != FALSE;
+    frame_pacing_ = PacingFor(known ? mode.dmDisplayFrequency : 0, !is_wine);
+    Log(L"Frame pacing: display " + std::to_wstring(known ? mode.dmDisplayFrequency : 0) + L" Hz, sync interval " +
+        std::to_wstring(frame_pacing_.sync_interval));
+}
+
 int ArgumentDebuggerWindow::RunMessageLoop()
 {
     Log(L"RunMessageLoop: started");
     MSG msg = {};
     int exit_code = 0;
-    last_time_ = GetTickCount64();
+    UpdateFramePacing();
+    timeBeginPeriod(1); // otherwise Sleep() can take up to 16 ms longer
+    std::int64_t frame_start_us = NowMicroseconds() - frame_pacing_.min_frame_us;
 
     while (is_running_)
     {
@@ -427,21 +456,9 @@ int ArgumentDebuggerWindow::RunMessageLoop()
             }
         }
 
-        // Frame rate limiting - target 60 FPS
-        static ULONGLONG lastFrameTime = 0;
-        ULONGLONG currentFrameTime = GetTickCount64();
-        const ULONGLONG targetFrameTime = 16; // ~60 FPS (1000ms / 60 = 16.67ms)
-
-        if (currentFrameTime - lastFrameTime < targetFrameTime)
-        {
-            // Sleep to maintain target frame rate
-            DWORD sleepTime = static_cast<DWORD>(targetFrameTime - (currentFrameTime - lastFrameTime));
-            if (sleepTime > 0 && sleepTime < targetFrameTime)
-            {
-                Sleep(sleepTime);
-            }
-        }
-        lastFrameTime = GetTickCount64();
+        const std::int64_t next_frame_us = frame_start_us + frame_pacing_.min_frame_us;
+        while ((frame_start_us = NowMicroseconds()) < next_frame_us)
+            Sleep(static_cast<DWORD>((next_frame_us - frame_start_us) / 1000));
 
         try
         {
@@ -470,6 +487,7 @@ int ArgumentDebuggerWindow::RunMessageLoop()
         }
     }
 
+    timeEndPeriod(1);
     Log(L"RunMessageLoop: finished");
     return exit_code;
 }
@@ -799,14 +817,25 @@ void ArgumentDebuggerWindow::CreateShadersAndGeometry()
 
 void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
 {
-    // Update the QR code no more than once every 5 seconds.
-    if (last_qr_update_time_ != 0 && current_time - last_qr_update_time_ < 5000)
+    // The code is drawn on another thread: it takes longer than a frame and
+    // would make the cube stutter.
+    if (next_qr_.valid())
+    {
+        if (next_qr_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        CreateQrBitmap(next_qr_.get()); // rethrows an error from the thread
+    }
+
+    // Update the QR code once every 5 seconds, but replace the first one, which
+    // has no FPS yet, after a second.
+    const ULONGLONG interval = synced_fps_ == 0 ? 1000 : 5000;
+    if (last_qr_update_time_ != 0 && current_time - last_qr_update_time_ < interval)
         return;
     last_qr_update_time_ = current_time;
 
     time_t unix_time = time(nullptr);
     // Get the integer value of FPS.
-    int fps_for_qr = static_cast<int>(current_fps_);
+    int fps_for_qr = static_cast<int>(std::lround(frame_stats_.Fps()));
 
     // Save this value for synchronized file output.
     synced_fps_ = fps_for_qr;
@@ -816,14 +845,21 @@ void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
     utf8_args.reserve(args_.size());
     for (const auto& arg : args_)
         utf8_args.push_back(wstring_to_string(arg));
-    const std::string qr_data = qr_payload::Build(static_cast<long long>(unix_time), fps_for_qr, utf8_args);
+    std::string qr_data = qr_payload::Build(static_cast<long long>(unix_time), fps_for_qr, utf8_args);
 
-    // Generate the QR code (error correction level MEDIUM).
-    QrCode qr = QrCode::encodeText(qr_data.c_str(), QrCode::Ecc::MEDIUM);
-    const qr_image::Image image = qr_image::Render(qr, layout_.qr.width);
+    next_qr_ =
+        std::async(std::launch::async, [data = std::move(qr_data), max_size = layout_.qr.width]
+                   { return qr_image::Render(QrCode::encodeText(data.c_str(), QrCode::Ecc::MEDIUM), max_size); });
+}
+
+void ArgumentDebuggerWindow::CreateQrBitmap(const qr_image::Image& image)
+{
+    const bool first = !qr_bitmap_;
     qr_bitmap_.Reset();
     if (image.size == 0)
         return;
+    if (first)
+        Log(L"QR code ready, " + std::to_wstring(image.size) + L" px");
 
     D2D1_BITMAP_PROPERTIES bitmapProperties = {};
     bitmapProperties.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -850,6 +886,7 @@ void ArgumentDebuggerWindow::RenderFrame()
     RenderPanel();
     RenderInput();
     RenderQrBitmap();
+    RenderFrameStats();
     RenderVolumeMeter();
 
     if (!EndOverlay()) // device lost → D2D resources already recreated
@@ -860,11 +897,9 @@ void ArgumentDebuggerWindow::RenderFrame()
 
 void ArgumentDebuggerWindow::UpdateFrameTiming()
 {
-    ULONGLONG current_time = GetTickCount64();
-    const FrameTiming timing = MeasureFrame(last_time_, current_time);
-    last_time_ = current_time;
-    current_fps_ = timing.fps;
-    UpdateRotation(timing.delta_seconds);
+    // The rotation follows real time, so the cube jumps after a pause instead
+    // of hiding it.
+    UpdateRotation(frame_stats_.Add(NowMicroseconds()));
 }
 
 void ArgumentDebuggerWindow::RenderCube(const layout::Box& box)
@@ -953,6 +988,17 @@ void ArgumentDebuggerWindow::RenderQrBitmap()
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
 }
 
+// The longest gap tells whether this program itself has paused. A cube that
+// stutters while the gap stays small points at the stream; repeated or skipped
+// frame numbers show it in a recording.
+void ArgumentDebuggerWindow::RenderFrameStats()
+{
+    const std::wstring text = std::to_wstring(std::lround(frame_stats_.Fps())) + L" FPS  max " +
+                              std::to_wstring(frame_stats_.MaxGapMs()) + L" ms/5s  #" +
+                              std::to_wstring(frame_stats_.FrameCount());
+    DrawString(text, prompt_format_.Get(), layout_.stats, white_brush_.Get());
+}
+
 void ArgumentDebuggerWindow::RenderVolumeMeter()
 {
     if (!audio_capture_.IsAvailable())
@@ -1009,17 +1055,12 @@ void ArgumentDebuggerWindow::PresentFrame()
     ULONGLONG currentTime = GetTickCount64();
     if (currentTime - lastFpsLogTime > 5000)
     {
-        Log(L"RenderFrame: Present FPS=" + std::to_wstring(static_cast<int>(current_fps_)));
+        Log(L"RenderFrame: Present FPS=" + std::to_wstring(std::lround(frame_stats_.Fps())) + L", max gap " +
+            std::to_wstring(frame_stats_.MaxGapMs()) + L" ms, frame " + std::to_wstring(frame_stats_.FrameCount()));
         lastFpsLogTime = currentTime;
     }
 
-    // Skip VSync under Wine/Proton — blocking Present on Wine can starve the
-    // whole message loop, producing reported FPS in the single digits.
-    HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
-    const bool isWine = hNtdll && GetProcAddress(hNtdll, "wine_get_version");
-    const UINT syncInterval = isWine ? 0 : 1;
-
-    HRESULT hr = swap_chain_->Present(syncInterval, 0);
+    HRESULT hr = swap_chain_->Present(frame_pacing_.sync_interval, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
     {
         Log(L"Device removed/reset detected, recreating all graphics resources");
@@ -1036,7 +1077,7 @@ void ArgumentDebuggerWindow::PresentFrame()
 
 void ArgumentDebuggerWindow::UpdateRotation(float delta_time)
 {
-    rotation_angle_ += delta_time * DirectX::XM_PIDIV4 / 2.0f;
+    rotation_angle_ += delta_time * DirectX::XM_PIDIV4; // a full turn takes 8 seconds
 }
 
 // Audio capture (WASAPI pipeline, thread, SEH wrapper) lives in
@@ -1296,6 +1337,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         Log(L"WM_CHAR: \"" + std::wstring(1, static_cast<wchar_t>(wparam)) + L"\"");
         if (g_app_instance && g_app_instance->is_running())
             g_app_instance->OnCharInput(static_cast<wchar_t>(wparam));
+        break;
+    case WM_DISPLAYCHANGE:
+        if (g_app_instance && g_app_instance->is_running())
+            g_app_instance->UpdateFramePacing();
         break;
     case WM_DESTROY:
         Log(L"WM_DESTROY");

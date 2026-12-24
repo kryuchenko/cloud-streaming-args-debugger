@@ -11,8 +11,9 @@ namespace
 
 std::vector<std::pair<std::string, Box>> Boxes(const layout::Screen& s)
 {
-    return {{"title", s.title},   {"header", s.header},        {"panel", s.panel}, {"status", s.status},
-            {"prompt", s.prompt}, {"input", s.input},          {"qr", s.qr},       {"cube", s.cube},
+    return {{"title", s.title},   {"header", s.header},        {"panel", s.panel},
+            {"status", s.status}, {"prompt", s.prompt},        {"input", s.input},
+            {"qr", s.qr},         {"stats", s.stats},          {"cube", s.cube},
             {"meter", s.meter},   {"microphone", s.microphone}};
 }
 
