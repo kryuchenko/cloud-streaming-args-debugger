@@ -1,174 +1,51 @@
+#include "../cli_args_display.hpp"
 #include <gtest/gtest.h>
-#include <iostream>
 #include <string>
 #include <vector>
-#include <windows.h>
 
-// Include the actual implementation code
-#include "cli_args_display.hpp"
-
-// Conversion helper provided by cli_args_debugger.cpp
-extern std::string wstring_to_string(const std::wstring& wstr);
-
-// Test fixture for CLI argument formatting tests
-class CliArgsTest : public ::testing::Test
+TEST(CliArgsTest, Header)
 {
-  protected:
-    // Helper for better error messages with wide strings
-    void ExpectWideStringEq(const std::wstring& expected, const std::wstring& actual)
-    {
-        EXPECT_EQ(wstring_to_string(expected), wstring_to_string(actual))
-            << "Expected: " << wstring_to_string(expected) << std::endl
-            << "Actual: " << wstring_to_string(actual);
-    }
-};
-
-// Test for empty arguments
-TEST_F(CliArgsTest, EmptyArguments)
-{
-    std::vector<std::wstring> args = {};
-
-    std::wstring expectedHeader = L"No arguments were received.";
-    std::wstring expectedArgsLine = L"";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
+    EXPECT_EQ(BuildCliHeaderText({}), L"No arguments were received.");
+    EXPECT_EQ(BuildCliHeaderText({L"a", L""}), L"Arguments: 2");
 }
 
-// Test for a single argument
-TEST_F(CliArgsTest, SingleArgument)
+TEST(CliArgsTest, OrdinaryArgumentsAreShownAsTheyAre)
 {
-    std::vector<std::wstring> args = {L"first"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"first";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
+    for (const std::wstring arg : {L"--mode=fast", L"My Game: Gold Edition", L"C:\\new\\table", L"say \"hi\" now",
+                                   L"\x4E16\x754C", L"--token=eyJhbGciOiJIUzI1NiJ9.payload"})
+        EXPECT_EQ(FormatCliArgument(arg), arg);
 }
 
-// Test for multiple arguments
-TEST_F(CliArgsTest, MultipleArguments)
+TEST(CliArgsTest, QuotesShowTheLimitsOfTheArgument)
 {
-    std::vector<std::wstring> args = {L"one", L"two", L"three"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"one two three";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
+    EXPECT_EQ(FormatCliArgument(L""), L"\"\"");
+    EXPECT_EQ(FormatCliArgument(L" a"), L"\" a\"");
+    EXPECT_EQ(FormatCliArgument(L"a "), L"\"a \"");
+    // Two literal quotes must not look like an empty argument.
+    EXPECT_EQ(FormatCliArgument(L"\"\""), L"\"\"\"\"");
 }
 
-// Test for arguments with spaces
-TEST_F(CliArgsTest, ArgumentsWithSpaces)
+TEST(CliArgsTest, ControlCharactersBecomeSymbols)
 {
-    std::vector<std::wstring> args = {L"hello world", L"arg"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"\"hello world\" arg";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
+    EXPECT_EQ(FormatCliArgument(L"a\tb\nc\x7F"
+                                L"d"),
+              L"a\x2409"
+              L"b\x240A"
+              L"c\x2421"
+              L"d");
 }
 
-// Test for non-ASCII arguments
-TEST_F(CliArgsTest, NonAsciiArguments)
+TEST(CliArgsTest, OneArgumentPerLine)
 {
-    std::vector<std::wstring> args = {L"こんにちは", L"世界"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"こんにちは 世界";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
+    const CliArgsText result = BuildCliArgsText({L"--a", L"", L"line\nfeed", L"z"});
+    EXPECT_EQ(result.text, L"--a\n\"\"\nline\x240A"
+                           L"feed\nz");
+    EXPECT_EQ(result.starts, (std::vector<std::size_t>{0, 4, 7, 17}));
 }
 
-// Test for paths with spaces
-TEST_F(CliArgsTest, PathWithSpaces)
+TEST(CliArgsTest, NoArguments)
 {
-    std::vector<std::wstring> args = {L"C:\\Program Files\\App", L"-f"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"\"C:\\Program Files\\App\" -f";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
-}
-
-// Test for empty string in arguments
-TEST_F(CliArgsTest, EmptyStringArgument)
-{
-    std::vector<std::wstring> args = {L"", L"empty-arg"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"\"\" empty-arg";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
-}
-
-// Test for argument with quotes
-TEST_F(CliArgsTest, ArgumentWithQuotes)
-{
-    std::vector<std::wstring> args = {L"argument with \"quotes\""};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"\"argument with \"quotes\"\"";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
-}
-
-// Test for single argument with space - no trailing space
-TEST_F(CliArgsTest, SingleArgumentWithSpaceNoTrailingSpace)
-{
-    std::vector<std::wstring> args = {L"single arg with space"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"\"single arg with space\"";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
-}
-
-// Test for arguments containing tabs or newlines
-TEST_F(CliArgsTest, ArgumentWithWhitespaceCharacters)
-{
-    std::vector<std::wstring> args = {L"tab\tnewline\n", L"arg"};
-
-    std::wstring expectedHeader = L"Received the following arguments:";
-    std::wstring expectedArgsLine = L"\"tab\tnewline\n\" arg";
-
-    std::wstring actualHeader = BuildCliHeaderText(args);
-    std::wstring actualArgsLine = BuildCliArgsText(args);
-
-    ExpectWideStringEq(expectedHeader, actualHeader);
-    ExpectWideStringEq(expectedArgsLine, actualArgsLine);
+    const CliArgsText result = BuildCliArgsText({});
+    EXPECT_TRUE(result.text.empty());
+    EXPECT_TRUE(result.starts.empty());
 }
