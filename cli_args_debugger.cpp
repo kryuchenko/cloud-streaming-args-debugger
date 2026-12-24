@@ -134,6 +134,7 @@ std::string wstring_to_string(const std::wstring& wstr)
 #include "cli_args_display.hpp"
 #include "frame_timing.hpp"
 #include "layout.hpp"
+#include "pager.hpp"
 #include "qr_image.hpp"
 #include "qr_payload.hpp"
 #include "saved_data.hpp"
@@ -141,7 +142,7 @@ std::string wstring_to_string(const std::wstring& wstr)
 constexpr const wchar_t* kWindowClassName = L"CloudStreamingArgsDebuggerClass";
 constexpr const wchar_t* kWindowCaption = L"Cloud Streaming Args Debugger";
 
-constexpr const wchar_t* kPrompt = L"Commands: args, logs, path, memory, save, read, sound, exit";
+constexpr const wchar_t* kPrompt = L"Commands: args, logs, path, memory, save, read, sound, exit. PgUp, PgDn: pages";
 
 std::int64_t NowMicroseconds()
 {
@@ -189,6 +190,7 @@ class ArgumentDebuggerWindow
     void Initialize(HINSTANCE h_instance, int cmd_show, const std::vector<std::wstring>& args);
     int RunMessageLoop();
     void OnCharInput(wchar_t ch);
+    void OnPageKey(int delta);
     void OnDestroy();
     void UpdateFramePacing();
     bool is_running() const
@@ -212,6 +214,7 @@ class ArgumentDebuggerWindow
     void UpdateFrameTiming();
     void RenderCube(const layout::Box& box);
     void RenderPanel();
+    void CreatePanelLayout(int text_width);
     void RenderInput();
     void RenderQrBitmap();
     void RenderFrameStats();
@@ -265,6 +268,11 @@ class ArgumentDebuggerWindow
     Panel panel_ = Panel::Arguments;
     std::wstring panel_title_;
     std::wstring panel_text_;
+    ComPtr<IDWriteTextLayout> panel_layout_; // panel_text_ broken into lines
+    Pager pager_;
+    CliArgsText args_text_;
+    std::vector<float> argument_tops_; // position of each argument in panel_layout_
+    int panel_line_height_ = 0;
     layout::Screen layout_{};
 
     // Adding a variable for "synchronized" FPS,
@@ -392,6 +400,7 @@ ArgumentDebuggerWindow::~ArgumentDebuggerWindow()
 void ArgumentDebuggerWindow::Initialize(HINSTANCE h_instance, int cmd_show, const std::vector<std::wstring>& args)
 {
     args_ = args;
+    args_text_ = BuildCliArgsText(args_);
     ShowArguments();
     InitializeWindow(h_instance, cmd_show);
     InitializeDevice();
@@ -581,6 +590,11 @@ void ArgumentDebuggerWindow::OnCharInput(wchar_t ch)
     }
 }
 
+void ArgumentDebuggerWindow::OnPageKey(int delta)
+{
+    pager_.Turn(delta, GetTickCount64());
+}
+
 void ArgumentDebuggerWindow::OnDestroy()
 {
     Log(L"Window destroy event");
@@ -710,6 +724,11 @@ void ArgumentDebuggerWindow::CreateD2DResources()
     create_format(L"Consolas", 12.0f, small_text_format_);
     // Break anywhere: long values without spaces must not run out of the panel.
     panel_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_CHARACTER);
+    // Whole pixels, so that a page always starts exactly at a line.
+    panel_line_height_ = static_cast<int>(std::ceil(20.0f * layout_.scale));
+    const float line_height = static_cast<float>(panel_line_height_);
+    panel_text_format_->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_height, line_height * 0.8f);
+    panel_layout_.Reset();
     small_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     small_text_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
 
@@ -953,21 +972,71 @@ void ArgumentDebuggerWindow::DrawString(const std::wstring& text, IDWriteTextFor
                                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+// Breaks the text of the panel into lines, once per text.
+void ArgumentDebuggerWindow::CreatePanelLayout(int text_width)
+{
+    DX_CALL(dwrite_factory_->CreateTextLayout(panel_text_.c_str(), static_cast<UINT32>(panel_text_.size()),
+                                              panel_text_format_.Get(), static_cast<float>(text_width), 0.0f,
+                                              panel_layout_.ReleaseAndGetAddressOf()),
+            "Failed to create text layout.");
+
+    argument_tops_.clear();
+    if (panel_ != Panel::Arguments)
+        return;
+    for (const size_t start : args_text_.starts)
+    {
+        float x = 0.0f;
+        float y = 0.0f;
+        DWRITE_HIT_TEST_METRICS metrics = {};
+        DX_CALL(panel_layout_->HitTestTextPosition(static_cast<UINT32>(start), FALSE, &x, &y, &metrics),
+                "Failed to locate an argument.");
+        argument_tops_.push_back(y);
+    }
+}
+
 void ArgumentDebuggerWindow::RenderPanel()
 {
-    DrawString(panel_title_, text_format_.Get(), layout_.header, green_brush_.Get());
-
+    const auto px = [this](int units) { return static_cast<int>(units * layout_.scale); };
     const layout::Box& box = layout_.panel;
     d2d_render_target_->FillRectangle(ToRect(box), panel_brush_.Get());
 
-    // The newest log lines are at the end: when not everything fits, cut the
-    // beginning.
-    panel_text_format_->SetParagraphAlignment(panel_ == Panel::Logs ? DWRITE_PARAGRAPH_ALIGNMENT_FAR
-                                                                    : DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    const int padding = static_cast<int>(8 * layout_.scale);
-    DrawString(panel_text_, panel_text_format_.Get(),
-               {box.x + padding, box.y + padding, box.width - 2 * padding, box.height - 2 * padding},
-               white_brush_.Get());
+    // Numbers of the arguments have their own column, so that the following
+    // lines of a long argument are indented.
+    const size_t digits = std::to_wstring(args_.size()).size();
+    const int number_width = panel_ == Panel::Arguments ? px(9 * static_cast<int>(digits) + 10) : 0;
+    const int left = box.x + px(8);
+    const int text_x = left + number_width;
+    const int right = box.right() - px(8);
+    if (!panel_layout_)
+        CreatePanelLayout(right - text_x);
+
+    DWRITE_TEXT_METRICS metrics = {};
+    DX_CALL(panel_layout_->GetMetrics(&metrics), "Failed to measure text.");
+    const int lines = static_cast<int>(metrics.lineCount);
+    const int lines_per_page = (std::max)(1, (box.height - 2 * px(8)) / panel_line_height_);
+    const int pages = (std::max)(1, (lines + lines_per_page - 1) / lines_per_page);
+    const int page = pager_.Update(pages, GetTickCount64(), !user_input_.empty());
+
+    std::wstring title = panel_title_;
+    if (pages > 1)
+        title += L", page " + std::to_wstring(page + 1) + L" of " + std::to_wstring(pages);
+    DrawString(title, text_format_.Get(), layout_.header, green_brush_.Get());
+
+    const layout::Box view = {left, box.y + px(8), right - left, lines_per_page * panel_line_height_};
+    const int text_y = view.y - FirstLineOfPage(page, lines, lines_per_page) * panel_line_height_;
+    d2d_render_target_->PushAxisAlignedClip(ToRect(view), D2D1_ANTIALIAS_MODE_ALIASED);
+    d2d_render_target_->DrawTextLayout(D2D1::Point2F(static_cast<float>(text_x), static_cast<float>(text_y)),
+                                       panel_layout_.Get(), white_brush_.Get());
+    for (size_t i = 0; i < argument_tops_.size(); ++i)
+    {
+        const int y = text_y + static_cast<int>(std::lround(argument_tops_[i]));
+        if (y + panel_line_height_ <= view.y || y >= view.bottom())
+            continue;
+        std::wstring number = std::to_wstring(i + 1);
+        number.insert(0, digits - number.size(), L' ');
+        DrawString(number, panel_text_format_.Get(), {left, y, number_width, panel_line_height_}, yellow_brush_.Get());
+    }
+    d2d_render_target_->PopAxisAlignedClip();
 }
 
 void ArgumentDebuggerWindow::RenderInput()
@@ -1102,6 +1171,7 @@ void ArgumentDebuggerWindow::Cleanup()
     d3d_device_.Reset();
     text_format_.Reset();
     prompt_format_.Reset();
+    panel_layout_.Reset();
     panel_text_format_.Reset();
     small_text_format_.Reset();
     dwrite_factory_.Reset();
@@ -1122,11 +1192,13 @@ void ArgumentDebuggerWindow::ShowPanel(Panel panel, const std::wstring& title, c
     panel_ = panel;
     panel_title_ = title;
     panel_text_ = text;
+    panel_layout_.Reset();
+    pager_.Reset(panel == Panel::Logs); // the newest log lines are at the end
 }
 
 void ArgumentDebuggerWindow::ShowArguments()
 {
-    ShowPanel(Panel::Arguments, BuildCliHeaderText(args_), BuildCliArgsText(args_));
+    ShowPanel(Panel::Arguments, BuildCliHeaderText(args_), args_text_.text);
 }
 
 // Shows the last 100 lines of the log file.
@@ -1173,7 +1245,7 @@ void ArgumentDebuggerWindow::ShowLogs()
     std::wstring text;
     for (const auto& line : lastLines)
         text += line;
-    ShowPanel(Panel::Logs, L"Log File Contents:", text);
+    ShowPanel(Panel::Logs, L"Log File Contents", text);
 
     fclose(log_file);
     command_status_ = L"Log file loaded (last 100 lines).";
@@ -1229,7 +1301,7 @@ void ArgumentDebuggerWindow::ReadData()
     std::wstring text;
     if (saved_data::Read(directory, text))
     {
-        ShowPanel(Panel::SavedData, L"Save File Contents:", text);
+        ShowPanel(Panel::SavedData, L"Save File Contents", text);
         command_status_ = L"Data loaded successfully.";
         Log(L"ReadData: Data loaded successfully from " + saved_data::FilePath(directory));
     }
@@ -1245,7 +1317,7 @@ void ArgumentDebuggerWindow::ShowPaths()
     std::wstring text;
     for (const auto& [label, value] : path_info::Collect())
         text += label + value + L"\n";
-    ShowPanel(Panel::Paths, L"File Paths:", text);
+    ShowPanel(Panel::Paths, L"File Paths", text);
 }
 
 void ArgumentDebuggerWindow::PlayTelephoneBeeps() // Name kept for compatibility
@@ -1308,7 +1380,7 @@ void ArgumentDebuggerWindow::ShowMemoryStats()
             stats += L"\n=== RUNTIME ===\n";
             stats += L"Uptime: " + std::to_wstring(uptime / 1000) + L" seconds\n";
 
-            ShowPanel(Panel::Memory, L"Memory Statistics:", stats);
+            ShowPanel(Panel::Memory, L"Memory Statistics", stats);
 
             command_status_ = L"Memory statistics displayed.";
             Log(L"Memory stats: WorkingSet=" + std::to_wstring(pmc.WorkingSetSize / 1024 / 1024) + L"MB");
@@ -1337,6 +1409,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         Log(L"WM_CHAR: \"" + std::wstring(1, static_cast<wchar_t>(wparam)) + L"\"");
         if (g_app_instance && g_app_instance->is_running())
             g_app_instance->OnCharInput(static_cast<wchar_t>(wparam));
+        break;
+    case WM_KEYDOWN:
+        if ((wparam == VK_PRIOR || wparam == VK_NEXT) && g_app_instance && g_app_instance->is_running())
+            g_app_instance->OnPageKey(wparam == VK_NEXT ? 1 : -1);
         break;
     case WM_DISPLAYCHANGE:
         if (g_app_instance && g_app_instance->is_running())
