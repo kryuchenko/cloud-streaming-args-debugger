@@ -16,7 +16,7 @@ Windows API or for the standard library.
 - **data_persistence_tests.cpp** - the `save` and `read` commands
 - **layout_tests.cpp** - position of every block on screens from 640x480 to 4K
 - **qr_image_tests.cpp** - QR code pixels, module size and quiet zone
-- **fps_calculation_tests.cpp** - frame timing
+- **fps_calculation_tests.cpp** - FPS, longest gap and frame pacing
 - **seh_exception_tests.cpp** - exception handling around the audio thread (separate executable, `seh_wrapper_tests`)
 - **smoke_test.ps1** - starts the built application and closes it in every supported way
 

@@ -38,6 +38,7 @@ struct Screen
 
     // Right column.
     Box qr;
+    Box stats;
     Box cube;
     Box meter;
     Box microphone;
@@ -68,7 +69,8 @@ inline Screen Compute(int width, int height)
 
     s.qr = {right_x, margin, side, side};
     s.microphone = {right_x, height - margin - px(22), side, px(22)};
-    const int middle_y = s.qr.bottom() + px(16);
+    s.stats = {right_x, s.qr.bottom() + px(8), side, px(22)};
+    const int middle_y = s.stats.bottom() + px(4);
     const int middle_height = s.microphone.y - px(8) - middle_y;
     const int meter_width = px(80);
     const int meter_height = (std::min)(middle_height, px(190));
