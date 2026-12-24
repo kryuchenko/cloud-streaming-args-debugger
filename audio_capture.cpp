@@ -289,11 +289,7 @@ DWORD AudioCapture::ThreadMain()
         while (thread_running_.load())
         {
             DWORD wait = WaitForSingleObject(audio_event_, 200);
-            if (wait == WAIT_OBJECT_0)
-            {
-                Log(L"Audio thread: signal received");
-            }
-            else if (wait == WAIT_TIMEOUT)
+            if (wait == WAIT_TIMEOUT)
             {
                 static ULONGLONG last_timeout_log = 0;
                 ULONGLONG now = GetTickCount64();
@@ -303,7 +299,7 @@ DWORD AudioCapture::ThreadMain()
                     last_timeout_log = now;
                 }
             }
-            else
+            else if (wait != WAIT_OBJECT_0)
             {
                 Log(L"Audio thread: wait failed, code=" + std::to_wstring(wait));
             }

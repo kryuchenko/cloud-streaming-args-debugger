@@ -23,6 +23,7 @@ set(TEST_SOURCES
     cli_args_tests.cpp
     path_utils_tests.cpp
     qr_code_tests.cpp
+    qr_payload_tests.cpp
     audio_tests.cpp
     audio_peak_tests.cpp
     logging_tests.cpp
