@@ -113,3 +113,7 @@ Check out a preview of the application:
 ## Releasing
 
 Push a tag to publish a release, for example `git tag v1.0.0 && git push origin v1.0.0`. CI builds and tests the tagged commit, then attaches the zip and its SHA-256 checksum. A tag with a hyphen, such as `v1.1.0-rc1`, becomes a pre-release.
+
+## License
+
+[MIT](LICENSE). The executable includes the [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki, also under the MIT License; see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
