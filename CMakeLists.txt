@@ -66,18 +66,20 @@ if(MSVC)
         "_UNICODE"
     )
     
-    # Extra checks in Debug builds (/RTC1 is already a CMake default there)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_compile_options(cloud-streaming-args-debugger PRIVATE 
-            "/GS"        # Buffer security check
-            "/sdl"       # Enable additional security checks
-        )
-    endif()
+    # Additional security checks
+    target_compile_options(cloud-streaming-args-debugger PRIVATE "/sdl")
+
+    # Link the C++ runtime statically: streaming machines often do not have the
+    # Visual C++ Redistributable installed.
+    set_property(TARGET cloud-streaming-args-debugger PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
 # Installation (optional)
 install(TARGETS cloud-streaming-args-debugger DESTINATION bin)
 
-# Tests
-enable_testing()
-add_subdirectory(tests)
+# Tests need GoogleTest; -DBUILD_TESTING=OFF builds the application alone.
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

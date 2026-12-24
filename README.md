@@ -4,6 +4,12 @@
 
 This is a Windows application designed for debugging command-line arguments in cloud streaming environments. It displays arguments in a full-screen window with a rotating 3D cube and a QR code that updates with the current timestamp, FPS, and the arguments passed. Perfect for troubleshooting cloud gaming and streaming application launches.
 
+## Download
+
+[**Latest release**](https://github.com/kryuchenko/cloud-streaming-args-debugger/releases/latest/download/cloud-streaming-args-debugger.zip) ([all releases](https://github.com/kryuchenko/cloud-streaming-args-debugger/releases)). It is a single 64-bit executable that does not need the Visual C++ Redistributable.
+
+Builds of the main branch and of pull requests are attached to their runs on the [Actions](https://github.com/kryuchenko/cloud-streaming-args-debugger/actions/workflows/build.yml) page (GitHub sign-in required).
+
 ## What It Does
 
 - **Displays Command-Line Arguments:** Shows any arguments you pass to the program, one per line and numbered, exactly as received: tokens and other secrets are **not** hidden. Quotes mark empty arguments and spaces at the ends; control characters are shown as symbols such as ␊. Long lists turn pages every 8 seconds or with PgUp and PgDn.
@@ -56,18 +62,18 @@ Check out a preview of the application:
    mkdir build
 
    # Compile with MSVC
-   cl /EHsc /std:c++20 /permissive- /I. /DUNICODE /D_UNICODE ^
+   cl /O2 /MT /EHsc /std:c++20 /permissive- /I. /DUNICODE /D_UNICODE ^
       cli_args_debugger.cpp audio_capture.cpp log_manager.cpp path_info.cpp saved_data.cpp seh_wrapper.cpp qrcodegen.cpp ^
       /Fe:build/ArgumentDebugger.exe ^
       /Fo:build/ ^
-      /link d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib ole32.lib avrt.lib user32.lib shell32.lib gdi32.lib propsys.lib
+      /link d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib ole32.lib avrt.lib user32.lib shell32.lib gdi32.lib propsys.lib winmm.lib psapi.lib
    ```
 
 4. **Build with CMake:**
    
    ```bash
-   # Configure the build
-   cmake -B build -S .
+   # Configure the build; without tests GoogleTest is not needed
+   cmake -B build -S . -DBUILD_TESTING=OFF
 
    # Build the project
    cmake --build build --config Release
@@ -103,3 +109,7 @@ Check out a preview of the application:
   - Type `save` to save timestamp and FPS data
   - Type `read` to load previously saved data
   - The audio level meter on the right shows microphone input
+
+## Releasing
+
+Push a tag to publish a release, for example `git tag v1.0.0 && git push origin v1.0.0`. CI builds and tests the tagged commit, then attaches the zip and its SHA-256 checksum. A tag with a hyphen, such as `v1.1.0-rc1`, becomes a pre-release.

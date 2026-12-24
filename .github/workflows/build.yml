@@ -3,11 +3,12 @@ name: Windows Build and Test
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -19,41 +20,28 @@ jobs:
     - name: Fetch qrcodegen sources
       shell: pwsh
       run: ./scripts/fetch-qrcodegen.ps1
-    - name: Create build dirs
-      shell: cmd
-      run: |
-        if not exist build mkdir build
-        if not exist obj   mkdir obj
     - name: Build application
       shell: cmd
       run: |
-        cl /EHsc /std:c++20 /permissive- /I. /DUNICODE /D_UNICODE /GS /sdl ^
-           cli_args_debugger.cpp audio_capture.cpp log_manager.cpp path_info.cpp saved_data.cpp seh_wrapper.cpp qrcodegen.cpp ^
-           /Fe:build\cloud-streaming-args-debugger.exe ^
-           /Fo:obj\ ^
-           /link d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib ole32.lib avrt.lib user32.lib shell32.lib gdi32.lib propsys.lib winmm.lib psapi.lib
+        cmake -B build -S . -DBUILD_TESTING=OFF
+        cmake --build build --config Release
+    - name: Check that no Visual C++ runtime is needed
+      shell: pwsh
+      run: |
+        $dependencies = dumpbin /nologo /dependents build\cloud-streaming-args-debugger.exe
+        if ($LASTEXITCODE) { exit 1 }
+        $dependencies
+        if ($dependencies -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt') { exit 1 }
     - name: Smoke test
       shell: pwsh
       timeout-minutes: 3
       run: ./tests/smoke_test.ps1 -Exe build\cloud-streaming-args-debugger.exe
-    - name: Package into zip
-      shell: pwsh
-      run: |
-        Compress-Archive -Path build\* -DestinationPath build\cloud-streaming-args-debugger.zip -Force
-    - name: Upload build artifacts
+    - name: Upload application
       uses: actions/upload-artifact@v4
       with:
-        name: cloud-streaming-args-debugger-build
-        path: build
-    - name: Commit build folder
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-      uses: EndBug/add-and-commit@v9
-      env:
-        HOME: ${{ github.workspace }}
-      with:
-        add: 'build -f'
-        message: 'chore(build): auto-build ${{ github.sha }} [skip ci]'
-        default_author: github_actions
+        name: cloud-streaming-args-debugger
+        path: build/cloud-streaming-args-debugger.exe
+        if-no-files-found: error
 
   test:
     needs: build
@@ -188,3 +176,28 @@ jobs:
         path: |
           build/tests
           build-sanitizer/Testing/Temporary
+
+  # Publishes the executable that the jobs above have built and tested.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build, test, memory-safety-test ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: cloud-streaming-args-debugger
+    - name: Create release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        zip cloud-streaming-args-debugger.zip cloud-streaming-args-debugger.exe
+        sha256sum cloud-streaming-args-debugger.zip > cloud-streaming-args-debugger.zip.sha256
+        # A tag such as v1.2.0-rc1 does not become the latest release.
+        options=()
+        if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
+        gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${options[@]}" \
+          cloud-streaming-args-debugger.zip cloud-streaming-args-debugger.zip.sha256
