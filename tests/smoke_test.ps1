@@ -47,8 +47,8 @@ function Read-Log([long]$Offset) {
     finally { $stream.Dispose() }
 }
 
-# Waits until the process has drawn a frame. The log line is written after the
-# QR code has been generated, so a close request sent later cannot skip it.
+# Waits until the process has drawn a frame and a QR code, so that an error in
+# either of them is noticed.
 # Returns a description of the problem, or nothing on success.
 function Wait-FirstFrame($Process, [long]$LogOffset, [int]$TimeoutSeconds) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -56,10 +56,10 @@ function Wait-FirstFrame($Process, [long]$LogOffset, [int]$TimeoutSeconds) {
         $log = Read-Log $LogOffset
         if ($log -match '(Render error|FATAL): .*') { return $Matches[0].Trim() }
         if ($Process.HasExited) { return "exited early with code $($Process.ExitCode)" }
-        if ($log.Contains('RenderFrame: Present') -and (Find-AppWindow $Process.Id) -ne [IntPtr]::Zero) { return }
+        if ($log.Contains('RenderFrame: Present') -and $log.Contains('QR code ready') -and (Find-AppWindow $Process.Id) -ne [IntPtr]::Zero) { return }
         Start-Sleep -Milliseconds 200
     }
-    return "no frame drawn within $TimeoutSeconds s"
+    return "no frame or QR code within $TimeoutSeconds s"
 }
 
 $cases = @(

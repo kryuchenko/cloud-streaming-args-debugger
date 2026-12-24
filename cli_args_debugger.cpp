@@ -39,6 +39,7 @@
 #include <dwrite.h>
 #include <excpt.h> // For SEH exception handling
 #include <fstream>
+#include <future>
 #include <iomanip> // For setw/setfill
 #include <knownfolders.h>
 #include <mmdeviceapi.h>
@@ -225,6 +226,7 @@ class ArgumentDebuggerWindow
   private:
     // Update QR code – here we add the FPS synchronization logic.
     void UpdateQrCode(ULONGLONG current_time);
+    void CreateQrBitmap(const qr_image::Image& image);
 
     // Methods for file operations (saving/loading data)
     void SaveData();
@@ -270,6 +272,7 @@ class ArgumentDebuggerWindow
     int synced_fps_ = 0;
 
     ULONGLONG last_qr_update_time_ = 0;
+    std::future<qr_image::Image> next_qr_; // valid while a QR code is being drawn
     ComPtr<ID2D1Bitmap> qr_bitmap_;
 
     // Direct2D and DirectWrite objects
@@ -814,6 +817,15 @@ void ArgumentDebuggerWindow::CreateShadersAndGeometry()
 
 void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
 {
+    // The code is drawn on another thread: it takes longer than a frame and
+    // would make the cube stutter.
+    if (next_qr_.valid())
+    {
+        if (next_qr_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        CreateQrBitmap(next_qr_.get()); // rethrows an error from the thread
+    }
+
     // Update the QR code once every 5 seconds, but replace the first one, which
     // has no FPS yet, after a second.
     const ULONGLONG interval = synced_fps_ == 0 ? 1000 : 5000;
@@ -833,14 +845,21 @@ void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
     utf8_args.reserve(args_.size());
     for (const auto& arg : args_)
         utf8_args.push_back(wstring_to_string(arg));
-    const std::string qr_data = qr_payload::Build(static_cast<long long>(unix_time), fps_for_qr, utf8_args);
+    std::string qr_data = qr_payload::Build(static_cast<long long>(unix_time), fps_for_qr, utf8_args);
 
-    // Generate the QR code (error correction level MEDIUM).
-    QrCode qr = QrCode::encodeText(qr_data.c_str(), QrCode::Ecc::MEDIUM);
-    const qr_image::Image image = qr_image::Render(qr, layout_.qr.width);
+    next_qr_ =
+        std::async(std::launch::async, [data = std::move(qr_data), max_size = layout_.qr.width]
+                   { return qr_image::Render(QrCode::encodeText(data.c_str(), QrCode::Ecc::MEDIUM), max_size); });
+}
+
+void ArgumentDebuggerWindow::CreateQrBitmap(const qr_image::Image& image)
+{
+    const bool first = !qr_bitmap_;
     qr_bitmap_.Reset();
     if (image.size == 0)
         return;
+    if (first)
+        Log(L"QR code ready, " + std::to_wstring(image.size) + L" px");
 
     D2D1_BITMAP_PROPERTIES bitmapProperties = {};
     bitmapProperties.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
