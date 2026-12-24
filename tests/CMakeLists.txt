@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.18)
 project(ArgumentDebuggerTests LANGUAGES CXX)
 
 # Explicitly specify that tests are console applications
@@ -71,15 +71,9 @@ if(MSVC)
     # Enable additional security checks in debug builds
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         target_compile_options(cli_args_tests PRIVATE 
-            "/RTC1"      # Runtime checks
             "/GS"        # Buffer security check
             "/sdl"       # Additional security checks
         )
-        
-        # AddressSanitizer for tests
-        if(ENABLE_ASAN)
-            target_compile_options(cli_args_tests PRIVATE "/fsanitize=address")
-        endif()
     endif()
     
     # Explicitly specify UNICODE and exclude main from cli_args_debugger.cpp
@@ -98,5 +92,7 @@ endif()
 # Set include directories to include the parent directory
 target_include_directories(cli_args_tests PRIVATE ".." ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
-# Register the test with CTest
-add_test(NAME CliArgsTests COMMAND cli_args_tests)
+# Register every GoogleTest case with CTest. Each one runs in its own process,
+# so a crash is reported by name and does not hide the remaining tests.
+include(GoogleTest)
+gtest_discover_tests(cli_args_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 60)

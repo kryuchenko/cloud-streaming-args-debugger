@@ -23,7 +23,7 @@ Check out a preview of the application:
    - **Visual Studio 2022:** Install the "Desktop development with C++" and "Universal Windows Platform development" workloads.
    - **Windows SDK:** Latest version is recommended.
    - **DirectX:** Use either the DirectX SDK (June 2010) or a modern Windows SDK.
-   - **QrCodeGen Library:** Download `qrcodegen.hpp` and `qrcodegen.cpp` from [QrCodeGen by Nayuki](https://github.com/nayuki/QR-Code-generator) and place them in the same folder as the source file.
+   - **QrCodeGen Library:** Download `qrcodegen.hpp` and `qrcodegen.cpp` from [QrCodeGen by Nayuki](https://github.com/nayuki/QR-Code-generator) and place them in the same folder as the source file, or run `scripts/fetch-qrcodegen.ps1`, which downloads the version used by CI.
    - **vcpkg (for tests):** Optional, needed to install GoogleTest for running unit tests.
 
 2. **Setup:**
