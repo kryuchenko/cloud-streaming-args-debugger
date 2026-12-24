@@ -7,16 +7,7 @@
 // function that uses __try / __except also have a destructor-bearing local,
 // so we isolate the SEH boundary here.
 
-#include <stdio.h>
-#include <windows.h>
-
-// Forward declare just the interface we call — we do not need the full
-// AudioCapture definition here, only the `this` pointer plus one method.
-class AudioCapture
-{
-  public:
-    DWORD ThreadMain();
-};
+#include "audio_capture.hpp"
 
 // Log function exported from log_manager.cpp (see log_manager.hpp).
 extern void LogSEH(const wchar_t* message);

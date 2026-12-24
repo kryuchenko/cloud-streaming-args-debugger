@@ -1,270 +1,108 @@
-#include <Windows.h>
-#include <atomic>
+// Tests for RawAudioThreadWithSEH from seh_wrapper.cpp. Built as a separate
+// executable: it links the real wrapper, but replaces the audio thread body and
+// the logger with the definitions below.
+#include "../audio_capture.hpp"
+
 #include <gtest/gtest.h>
 #include <string>
-#include <thread>
 #include <vector>
 
-// Forward declaration for LogSEH
-extern void LogSEH(const wchar_t* message);
+extern "C" DWORD WINAPI RawAudioThreadWithSEH(LPVOID param) noexcept;
 
-// Test data structure
-struct SEHTestData
+namespace
 {
-    enum class TestMode
-    {
-        Normal,
-        AccessViolation,
-        DivideByZero,
-        CustomException
-    };
+constexpr DWORD kNoException = 0;
+constexpr DWORD kCustomCode = 0xE0001234;
 
-    TestMode test_mode = TestMode::Normal;
-    std::atomic<bool> thread_executed{false};
-    std::atomic<DWORD> execution_result{0};
-};
+DWORD g_exception_to_raise = kNoException;
+int g_thread_main_calls = 0;
+std::vector<std::wstring> g_log;
+} // namespace
 
-// Test function that simulates various exceptions
-DWORD TestExceptionFunction(SEHTestData* data)
+AudioCapture::~AudioCapture() = default;
+
+DWORD AudioCapture::ThreadMain()
 {
-    data->thread_executed = true;
-
-    switch (data->test_mode)
+    ++g_thread_main_calls;
+    if (g_exception_to_raise != kNoException)
     {
-    case SEHTestData::TestMode::Normal:
-        // Normal execution
-        return 0;
-
-    case SEHTestData::TestMode::AccessViolation:
-        // Trigger access violation
-        {
-            volatile int* null_ptr = nullptr;
-            *null_ptr = 42; // This will cause access violation
-        }
-        break;
-
-    case SEHTestData::TestMode::DivideByZero:
-        // Trigger divide by zero
-        {
-            volatile int zero = 0;
-            volatile int result = 42 / zero;
-            (void)result;
-        }
-        break;
-
-    case SEHTestData::TestMode::CustomException:
-        // Raise custom exception
-        RaiseException(0xDEADBEEF, 0, 0, nullptr);
-        break;
+        // Access violations carry two parameters: the operation (1 = write) and
+        // the address. Other codes ignore them.
+        const ULONG_PTR arguments[2] = {1, 0};
+        RaiseException(g_exception_to_raise, 0, 2, arguments);
     }
-
-    // Should not reach here
-    return 0xFFFFFFFF;
+    return 42;
 }
 
-// Test-specific SEH wrapper
-extern "C" DWORD WINAPI TestSEHWrapper(LPVOID param) noexcept
+void LogSEH(const wchar_t* message)
 {
-    DWORD exitCode = 0;
-    __try
-    {
-        SEHTestData* data = static_cast<SEHTestData*>(param);
-        exitCode = TestExceptionFunction(data);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        DWORD code = GetExceptionCode();
-        
-        // Log the exception
-        wchar_t buf[128];
-        wsprintfW(buf, L"TestSEH: Exception caught, code=0x%08X", code);
-        LogSEH(buf);
-        
-        exitCode = code;
-    }
-    return exitCode;
+    g_log.emplace_back(message);
 }
 
-class SEHExceptionTest : public ::testing::Test
+class SehWrapperTest : public ::testing::Test
 {
   protected:
-    SEHTestData test_data;
-
     void SetUp() override
     {
-        test_data.test_mode = SEHTestData::TestMode::Normal;
-        test_data.thread_executed = false;
-        test_data.execution_result = 0;
+        g_exception_to_raise = kNoException;
+        g_thread_main_calls = 0;
+        g_log.clear();
     }
 
-    // Helper to run thread with SEH wrapper
-    DWORD RunThreadWithSEH()
+    // Runs the wrapper as a thread entry point, the way AudioCapture does.
+    static DWORD RunThread(LPVOID param)
     {
-        test_data.thread_executed = false;
-        test_data.execution_result = 0;
-
-        // Create thread using the test SEH wrapper
-        HANDLE thread = CreateThread(nullptr,
-                                     0, // Default stack size
-                                     TestSEHWrapper, &test_data, 0, nullptr);
-
-        EXPECT_NE(thread, nullptr);
-
-        // Wait for thread to complete
-        DWORD wait_result = WaitForSingleObject(thread, 5000); // 5 second timeout
-        EXPECT_EQ(wait_result, WAIT_OBJECT_0);
-
-        // Get exit code
+        HANDLE thread = CreateThread(nullptr, 0, RawAudioThreadWithSEH, param, 0, nullptr);
+        if (!thread)
+        {
+            ADD_FAILURE() << "CreateThread failed";
+            return 0;
+        }
+        EXPECT_EQ(WaitForSingleObject(thread, 10000), WAIT_OBJECT_0);
         DWORD exit_code = 0;
-        BOOL success = GetExitCodeThread(thread, &exit_code);
-        EXPECT_TRUE(success);
-
+        EXPECT_TRUE(GetExitCodeThread(thread, &exit_code));
         CloseHandle(thread);
         return exit_code;
     }
+
+    AudioCapture capture;
 };
 
-TEST_F(SEHExceptionTest, NormalExecution)
+TEST_F(SehWrapperTest, ReturnsThreadMainResult)
 {
-    test_data.test_mode = SEHTestData::TestMode::Normal;
-
-    DWORD exit_code = RunThreadWithSEH();
-
-    EXPECT_TRUE(test_data.thread_executed);
-    EXPECT_EQ(exit_code, 0); // Normal completion
+    EXPECT_EQ(RunThread(&capture), 42u);
+    EXPECT_EQ(g_thread_main_calls, 1);
+    EXPECT_TRUE(g_log.empty());
 }
 
-TEST_F(SEHExceptionTest, AccessViolationHandling)
+TEST_F(SehWrapperTest, NullParameterDoesNotReachThreadMain)
 {
-    test_data.test_mode = SEHTestData::TestMode::AccessViolation;
-
-    DWORD exit_code = RunThreadWithSEH();
-
-    EXPECT_TRUE(test_data.thread_executed);
-    EXPECT_EQ(exit_code, static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION)); // 0xC0000005
+    EXPECT_EQ(RunThread(nullptr), 0xC0000005u);
+    EXPECT_EQ(g_thread_main_calls, 0);
 }
 
-TEST_F(SEHExceptionTest, DivideByZeroHandling)
+TEST_F(SehWrapperTest, AccessViolationIsLoggedAndReturned)
 {
-    test_data.test_mode = SEHTestData::TestMode::DivideByZero;
-
-    DWORD exit_code = RunThreadWithSEH();
-
-    EXPECT_TRUE(test_data.thread_executed);
-    EXPECT_EQ(exit_code, static_cast<DWORD>(EXCEPTION_INT_DIVIDE_BY_ZERO)); // 0xC0000094
+    g_exception_to_raise = static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION);
+    EXPECT_EQ(RunThread(&capture), 0xC0000005u);
+    ASSERT_EQ(g_log.size(), 1u);
+    EXPECT_EQ(g_log[0], L"SEH: Access violation in audio thread (0xC0000005)");
 }
 
-TEST_F(SEHExceptionTest, CustomExceptionHandling)
+// Covers only the branch for this code. Handling a stack that is really
+// exhausted cannot be tested reliably inside the test process.
+TEST_F(SehWrapperTest, StackOverflowCodeIsLoggedAndReturned)
 {
-    test_data.test_mode = SEHTestData::TestMode::CustomException;
-
-    DWORD exit_code = RunThreadWithSEH();
-
-    EXPECT_TRUE(test_data.thread_executed);
-    EXPECT_EQ(exit_code, 0xDEADBEEF); // Custom exception code
+    g_exception_to_raise = static_cast<DWORD>(EXCEPTION_STACK_OVERFLOW);
+    EXPECT_EQ(RunThread(&capture), 0xC00000FDu);
+    ASSERT_EQ(g_log.size(), 1u);
+    EXPECT_EQ(g_log[0], L"SEH: Stack overflow in audio thread (0xC00000FD)");
 }
 
-TEST_F(SEHExceptionTest, MultipleThreadsWithExceptions)
+TEST_F(SehWrapperTest, OtherCodesAreLoggedInHex)
 {
-    // Test multiple threads with different exceptions
-    std::vector<std::pair<SEHTestData::TestMode, DWORD>> test_cases = {
-        {SEHTestData::TestMode::Normal, 0},
-        {SEHTestData::TestMode::AccessViolation, EXCEPTION_ACCESS_VIOLATION},
-        {SEHTestData::TestMode::DivideByZero, EXCEPTION_INT_DIVIDE_BY_ZERO},
-        {SEHTestData::TestMode::CustomException, 0xDEADBEEF}};
-
-    for (const auto& [mode, expected_code] : test_cases)
-    {
-        SEHTestData local_data;
-        local_data.test_mode = mode;
-        local_data.thread_executed = false;
-
-        HANDLE thread = CreateThread(nullptr, 0, TestSEHWrapper, &local_data, 0, nullptr);
-
-        ASSERT_NE(thread, nullptr);
-
-        DWORD wait_result = WaitForSingleObject(thread, 10000);
-        EXPECT_EQ(wait_result, WAIT_OBJECT_0);
-
-        DWORD exit_code = 0;
-        GetExitCodeThread(thread, &exit_code);
-        CloseHandle(thread);
-
-        EXPECT_EQ(exit_code, expected_code);
-    }
-}
-
-TEST_F(SEHExceptionTest, ThreadStatePreservation)
-{
-    // Test that thread state is preserved across exceptions
-    SEHTestData data1, data2, data3;
-    data1.test_mode = SEHTestData::TestMode::Normal;
-    data2.test_mode = SEHTestData::TestMode::AccessViolation;
-    data3.test_mode = SEHTestData::TestMode::Normal;
-
-    HANDLE thread1 = CreateThread(nullptr, 0, TestSEHWrapper, &data1, 0, nullptr);
-    HANDLE thread2 = CreateThread(nullptr, 0, TestSEHWrapper, &data2, 0, nullptr);
-    HANDLE thread3 = CreateThread(nullptr, 0, TestSEHWrapper, &data3, 0, nullptr);
-
-    HANDLE threads[] = {thread1, thread2, thread3};
-    WaitForMultipleObjects(3, threads, TRUE, 10000);
-
-    DWORD exit_code1 = 0, exit_code2 = 0, exit_code3 = 0;
-    GetExitCodeThread(thread1, &exit_code1);
-    GetExitCodeThread(thread2, &exit_code2);
-    GetExitCodeThread(thread3, &exit_code3);
-
-    CloseHandle(thread1);
-    CloseHandle(thread2);
-    CloseHandle(thread3);
-
-    EXPECT_EQ(exit_code1, 0);
-    EXPECT_EQ(exit_code2, static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION));
-    EXPECT_EQ(exit_code3, 0);
-}
-
-TEST_F(SEHExceptionTest, RapidThreadCreationWithExceptions)
-{
-    // Stress test: rapidly create threads with exceptions
-    const int num_threads = 10;
-
-    for (int i = 0; i < num_threads; ++i)
-    {
-        SEHTestData data;
-        data.test_mode = (i % 2 == 0) ? SEHTestData::TestMode::Normal : SEHTestData::TestMode::AccessViolation;
-
-        HANDLE thread = CreateThread(nullptr, 0, TestSEHWrapper, &data, 0, nullptr);
-        ASSERT_NE(thread, nullptr);
-
-        WaitForSingleObject(thread, 5000);
-
-        DWORD exit_code = 0;
-        GetExitCodeThread(thread, &exit_code);
-        CloseHandle(thread);
-
-        if (i % 2 == 0)
-        {
-            EXPECT_EQ(exit_code, 0);
-        }
-        else
-        {
-            EXPECT_EQ(exit_code, static_cast<DWORD>(EXCEPTION_ACCESS_VIOLATION));
-        }
-    }
-}
-
-TEST_F(SEHExceptionTest, NullParameterHandling)
-{
-    // Test with null parameter
-    HANDLE thread = CreateThread(nullptr, 0, TestSEHWrapper, nullptr, 0, nullptr);
-    ASSERT_NE(thread, nullptr);
-
-    WaitForSingleObject(thread, 5000);
-
-    DWORD exit_code = 0;
-    GetExitCodeThread(thread, &exit_code);
-    CloseHandle(thread);
-
-    // Should handle null gracefully
-    EXPECT_NE(exit_code, 0);
+    g_exception_to_raise = kCustomCode;
+    EXPECT_EQ(RunThread(&capture), kCustomCode);
+    ASSERT_EQ(g_log.size(), 1u);
+    EXPECT_EQ(g_log[0], L"SEH: Exception in audio thread, code=0xE0001234");
 }
