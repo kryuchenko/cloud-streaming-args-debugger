@@ -7,9 +7,10 @@
 namespace qr_payload
 {
 
-// Capacity of the largest QR code (version 40) at error correction level
-// MEDIUM in byte mode. qrcodegen throws data_too_long beyond this.
-constexpr std::size_t kMaxBytes = 2331;
+// Capacity of QR code version 15 (77 modules) at error correction level MEDIUM
+// in byte mode. Larger codes exist, but on a 1024x768 screen their modules
+// become too small to read from a compressed video stream.
+constexpr std::size_t kMaxBytes = 412;
 
 // Longest prefix of `text` that fits in `max_bytes` without splitting a UTF-8
 // sequence.

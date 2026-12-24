@@ -27,6 +27,8 @@ set(TEST_SOURCES
     data_persistence_tests.cpp
     string_conversion_tests.cpp
     fps_calculation_tests.cpp
+    layout_tests.cpp
+    qr_image_tests.cpp
     path_info_tests.cpp
 )
 

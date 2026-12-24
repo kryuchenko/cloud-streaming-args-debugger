@@ -131,20 +131,21 @@ std::string wstring_to_string(const std::wstring& wstr)
 
 #include "cli_args_display.hpp"
 #include "frame_timing.hpp"
+#include "layout.hpp"
+#include "qr_image.hpp"
 #include "qr_payload.hpp"
 #include "saved_data.hpp"
 
 constexpr const wchar_t* kWindowClassName = L"CloudStreamingArgsDebuggerClass";
 constexpr const wchar_t* kWindowCaption = L"Cloud Streaming Args Debugger";
 
-// Description text for the window
-const std::vector<std::wstring> kDescriptionLines = {
-    L"Cloud Streaming Args Debugger",
-    L"This utility displays all command-line arguments for cloud streaming applications.",
-    L"Type 'exit', 'save', 'read', 'logs', 'path', 'sound' or 'memory' and press Enter to execute commands."};
+constexpr const wchar_t* kPrompt = L"Commands: args, logs, path, memory, save, read, sound, exit";
 
-constexpr float kMargin = 20.0f;
-constexpr float kLineHeight = 30.0f;
+D2D1_RECT_F ToRect(const layout::Box& box)
+{
+    return D2D1::RectF(static_cast<float>(box.x), static_cast<float>(box.y), static_cast<float>(box.right()),
+                       static_cast<float>(box.bottom()));
+}
 
 // Structures for 3D rendering
 struct SimpleVertex
@@ -200,13 +201,13 @@ class ArgumentDebuggerWindow
     // RenderFrame is split into small section methods. RenderFrame itself just
     // orchestrates the sequence; each helper owns one visible region of the UI.
     void UpdateFrameTiming();
-    void RenderCube(const D3D11_VIEWPORT& vp);
-    void RenderTextHud(const D2D1_SIZE_F& size, float& y_pos);
-    void RenderLoadedDataPanel(const D2D1_SIZE_F& size);
-    void RenderPathsPanel(const D2D1_SIZE_F& size);
-    void RenderInputPrompt(const D2D1_SIZE_F& size);
-    void RenderQrBitmap(const D2D1_SIZE_F& size);
-    void RenderVolumeMeter(const D2D1_SIZE_F& size);
+    void RenderCube(const layout::Box& box);
+    void RenderPanel();
+    void RenderInput();
+    void RenderQrBitmap();
+    void RenderVolumeMeter();
+    // Text that does not fit into the box is clipped.
+    void DrawString(const std::wstring& text, IDWriteTextFormat* format, const layout::Box& box, ID2D1Brush* brush);
     // Returns false if the D2D device was lost and has been recreated; in that
     // case the caller should skip Present and move on to the next frame.
     bool EndOverlay();
@@ -220,11 +221,20 @@ class ArgumentDebuggerWindow
     void SaveData();
     void ReadData();
 
-    // Helper to load entire log file into loaded_data_
-    void ShowLogs();
+    // What the panel on the left shows. Only one of them is visible at a time.
+    enum class Panel
+    {
+        Arguments,
+        Logs,
+        Paths,
+        Memory,
+        SavedData
+    };
+    void ShowPanel(Panel panel, const std::wstring& title, const std::wstring& text);
+    void ShowArguments();
 
-    // Helper to calculate and cache path information once
-    void CalculatePathInfo();
+    void ShowLogs();
+    void ShowPaths();
 
     // Play telephone-like beeps for 1 minute
     void PlayTelephoneBeeps();
@@ -239,15 +249,11 @@ class ArgumentDebuggerWindow
     std::wstring user_input_;
     std::vector<std::wstring> args_;
 
-    // New variables for displaying command status and loaded data:
     std::wstring command_status_;
-    std::wstring loaded_data_;
-    std::wstring loaded_data_title_; // Title for the loaded data section
-    bool show_paths_ = false;        // Flag to control file paths display
-    bool show_logs_ = false;         // Flag to control logs display
-
-    // Cached path information to avoid expensive system calls every frame
-    std::vector<std::pair<std::wstring, std::wstring>> cached_path_items_;
+    Panel panel_ = Panel::Arguments;
+    std::wstring panel_title_;
+    std::wstring panel_text_;
+    layout::Screen layout_{};
 
     // Variables for FPS and QR code
     float current_fps_ = 0.0f;
@@ -262,14 +268,16 @@ class ArgumentDebuggerWindow
     ComPtr<ID2D1Factory> d2d_factory_;
     ComPtr<ID2D1RenderTarget> d2d_render_target_;
     ComPtr<IDWriteFactory> dwrite_factory_;
-    ComPtr<IDWriteTextFormat> text_format_;
-    ComPtr<IDWriteTextFormat> small_text_format_; // Smaller font for logs
-    ComPtr<IDWriteTextFormat> data_text_format_;  // Medium font for loaded data
+    ComPtr<IDWriteTextFormat> text_format_;       // Title and headers
+    ComPtr<IDWriteTextFormat> prompt_format_;     // Command prompt and status
+    ComPtr<IDWriteTextFormat> panel_text_format_; // Arguments, logs and other panels
+    ComPtr<IDWriteTextFormat> small_text_format_; // Microphone name
 
     // D2D Brushes - created once and reused
     ComPtr<ID2D1SolidColorBrush> white_brush_;
     ComPtr<ID2D1SolidColorBrush> green_brush_;
     ComPtr<ID2D1SolidColorBrush> yellow_brush_;
+    ComPtr<ID2D1SolidColorBrush> panel_brush_;
 
     // Direct3D objects
     ComPtr<ID3D11Device> d3d_device_;
@@ -303,6 +311,10 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int cmd_show)
     {
         // Initialize COM once at the start - STA is the safest option for UI thread and D2D
         DX_CALL(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "COM initialization failed");
+
+        // Work in real pixels: a window stretched by the system would blur the
+        // QR code. Must be called before the first window is created.
+        SetProcessDPIAware();
 
         InitLogger();
         Log(L"Application start");
@@ -369,6 +381,7 @@ ArgumentDebuggerWindow::~ArgumentDebuggerWindow()
 void ArgumentDebuggerWindow::Initialize(HINSTANCE h_instance, int cmd_show, const std::vector<std::wstring>& args)
 {
     args_ = args;
+    ShowArguments();
     InitializeWindow(h_instance, cmd_show);
     InitializeDevice();
 }
@@ -472,6 +485,12 @@ void ArgumentDebuggerWindow::OnCharInput(wchar_t ch)
             PostQuitMessage(0);
             is_running_ = false;
         }
+        else if (_wcsicmp(user_input_.c_str(), L"args") == 0)
+        {
+            Log(L"Command: args");
+            ShowArguments();
+            command_status_.clear();
+        }
         else if (_wcsicmp(user_input_.c_str(), L"save") == 0)
         {
             Log(L"Command: save");
@@ -481,44 +500,33 @@ void ArgumentDebuggerWindow::OnCharInput(wchar_t ch)
         {
             Log(L"Command: read");
             ReadData();
-            if (!loaded_data_.empty())
-            {
-                loaded_data_title_ = L"Save File Contents:";
-                show_logs_ = true; // Show the data when read succeeds
-            }
         }
         else if (_wcsicmp(user_input_.c_str(), L"logs") == 0)
         {
             Log(L"Command: logs");
-            show_logs_ = !show_logs_;
-            if (show_logs_)
+            // `logs` and `path` typed again return to the arguments.
+            if (panel_ == Panel::Logs)
             {
-                ShowLogs();
-                loaded_data_title_ = L"Log File Contents:";
-                command_status_ = L"Logs enabled.";
+                ShowArguments();
+                command_status_ = L"Logs disabled.";
             }
             else
             {
-                loaded_data_.clear();
-                loaded_data_title_.clear();
-                command_status_ = L"Logs disabled.";
+                ShowLogs();
             }
         }
         else if (_wcsicmp(user_input_.c_str(), L"path") == 0)
         {
             Log(L"Command: path");
-            show_paths_ = !show_paths_;
-            if (show_paths_)
+            if (panel_ == Panel::Paths)
             {
-                // Calculate path information once when enabling
-                CalculatePathInfo();
-                command_status_ = L"File paths enabled.";
+                ShowArguments();
+                command_status_ = L"File paths disabled.";
             }
             else
             {
-                // Clear cached data when disabling
-                cached_path_items_.clear();
-                command_status_ = L"File paths disabled.";
+                ShowPaths();
+                command_status_ = L"File paths enabled.";
             }
         }
         else if (_wcsicmp(user_input_.c_str(), L"sound") == 0)
@@ -646,7 +654,8 @@ void ArgumentDebuggerWindow::CreateRenderTargetView()
 void ArgumentDebuggerWindow::CreateD2DResources()
 {
     // Create the Direct2D factory.
-    DX_CALL(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FACTORY_OPTIONS{}, d2d_factory_.GetAddressOf()),
+    DX_CALL(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FACTORY_OPTIONS{},
+                              d2d_factory_.ReleaseAndGetAddressOf()),
             "Failed to create Direct2D factory.");
 
     // Get the DXGI surface from the swap chain.
@@ -654,51 +663,51 @@ void ArgumentDebuggerWindow::CreateD2DResources()
     DX_CALL(swap_chain_->GetBuffer(0, IID_PPV_ARGS(&dxgi_surface)), "Failed to get DXGI surface.");
 
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_PREMULTIPLIED), 0, 0);
-    DX_CALL(d2d_factory_->CreateDxgiSurfaceRenderTarget(dxgi_surface.Get(), &props, d2d_render_target_.GetAddressOf()),
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_UNKNOWN, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f,
+        96.0f); // one Direct2D unit is one pixel
+    DX_CALL(d2d_factory_->CreateDxgiSurfaceRenderTarget(dxgi_surface.Get(), &props,
+                                                        d2d_render_target_.ReleaseAndGetAddressOf()),
             "Failed to create Direct2D render target.");
 
-    // Create the DirectWrite factory and text format.
-    DX_CALL(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                reinterpret_cast<IUnknown**>(dwrite_factory_.GetAddressOf())),
-            "Failed to create DirectWrite factory.");
-    DX_CALL(dwrite_factory_->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                              DWRITE_FONT_STRETCH_NORMAL, 24.0f, L"en-us", text_format_.GetAddressOf()),
-            "Failed to create text format.");
-    text_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-    text_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    const D2D1_SIZE_U size = d2d_render_target_->GetPixelSize();
+    layout_ = layout::Compute(static_cast<int>(size.width), static_cast<int>(size.height));
 
-    // Create a smaller text format for logs (half the size of the regular text)
-    DX_CALL(dwrite_factory_->CreateTextFormat(L"Consolas", nullptr, // Using monospaced font for logs
-                                              DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                              DWRITE_FONT_STRETCH_NORMAL,
-                                              12.0f, // Half the size of the regular font
-                                              L"en-us", small_text_format_.GetAddressOf()),
-            "Failed to create small text format.");
-    // Set text alignment properties
-    small_text_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    small_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-    // Use trailing alignment for device name text to align to the right
+    // The bitmap belongs to the previous render target, draw it again.
+    qr_bitmap_.Reset();
+    last_qr_update_time_ = 0;
+
+    DX_CALL(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                reinterpret_cast<IUnknown**>(dwrite_factory_.ReleaseAndGetAddressOf())),
+            "Failed to create DirectWrite factory.");
+    const auto create_format = [this](const wchar_t* font, float font_size, ComPtr<IDWriteTextFormat>& format)
+    {
+        DX_CALL(dwrite_factory_->CreateTextFormat(font, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                                  DWRITE_FONT_STRETCH_NORMAL, font_size * layout_.scale, L"en-us",
+                                                  format.ReleaseAndGetAddressOf()),
+                "Failed to create text format.");
+    };
+    create_format(L"Arial", 24.0f, text_format_);
+    create_format(L"Arial", 16.0f, prompt_format_);
+    create_format(L"Consolas", 16.0f, panel_text_format_);
+    create_format(L"Consolas", 12.0f, small_text_format_);
+    // Break anywhere: long values without spaces must not run out of the panel.
+    panel_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_CHARACTER);
+    small_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     small_text_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-    // Create a medium text format for loaded data (double the size of small font)
-    DX_CALL(dwrite_factory_->CreateTextFormat(L"Consolas", nullptr, // Using monospaced font for data
-                                              DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                              DWRITE_FONT_STRETCH_NORMAL,
-                                              24.0f, // Double the size of small_text_format_
-                                              L"en-us", data_text_format_.GetAddressOf()),
-            "Failed to create data text format.");
-    data_text_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    data_text_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-    data_text_format_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-
     // Create brushes once during initialization
-    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), white_brush_.GetAddressOf()),
+    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White),
+                                                      white_brush_.ReleaseAndGetAddressOf()),
             "Failed to create white brush.");
-    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Green), green_brush_.GetAddressOf()),
+    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Green),
+                                                      green_brush_.ReleaseAndGetAddressOf()),
             "Failed to create green brush.");
-    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Yellow), yellow_brush_.GetAddressOf()),
+    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Yellow),
+                                                      yellow_brush_.ReleaseAndGetAddressOf()),
             "Failed to create yellow brush.");
+    DX_CALL(d2d_render_target_->CreateSolidColorBrush(D2D1::ColorF(0.07f, 0.07f, 0.07f),
+                                                      panel_brush_.ReleaseAndGetAddressOf()),
+            "Failed to create panel brush.");
 }
 
 void ArgumentDebuggerWindow::CreateShadersAndGeometry()
@@ -791,7 +800,7 @@ void ArgumentDebuggerWindow::CreateShadersAndGeometry()
 void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
 {
     // Update the QR code no more than once every 5 seconds.
-    if (current_time - last_qr_update_time_ < 5000)
+    if (last_qr_update_time_ != 0 && current_time - last_qr_update_time_ < 5000)
         return;
     last_qr_update_time_ = current_time;
 
@@ -811,24 +820,10 @@ void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
 
     // Generate the QR code (error correction level MEDIUM).
     QrCode qr = QrCode::encodeText(qr_data.c_str(), QrCode::Ecc::MEDIUM);
-    int qr_modules = qr.getSize();
-    constexpr int pixel_size = 375; // final size 375x375
-    float scale = static_cast<float>(pixel_size) / qr_modules;
-    std::vector<uint32_t> pixels(pixel_size * pixel_size, 0xffffffff); // white background
-
-    for (int y = 0; y < pixel_size; y++)
-    {
-        for (int x = 0; x < pixel_size; x++)
-        {
-            int module_x = static_cast<int>(x / scale);
-            int module_y = static_cast<int>(y / scale);
-            if (module_x < qr_modules && module_y < qr_modules)
-            {
-                if (qr.getModule(module_x, module_y))
-                    pixels[y * pixel_size + x] = 0xff000000; // black pixel
-            }
-        }
-    }
+    const qr_image::Image image = qr_image::Render(qr, layout_.qr.width);
+    qr_bitmap_.Reset();
+    if (image.size == 0)
+        return;
 
     D2D1_BITMAP_PROPERTIES bitmapProperties = {};
     bitmapProperties.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -836,9 +831,9 @@ void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
     bitmapProperties.dpiX = 96.0f;
     bitmapProperties.dpiY = 96.0f;
 
-    qr_bitmap_.Reset();
-    DX_CALL(d2d_render_target_->CreateBitmap(D2D1::SizeU(pixel_size, pixel_size), pixels.data(),
-                                             pixel_size * sizeof(uint32_t), &bitmapProperties,
+    const UINT32 size = static_cast<UINT32>(image.size);
+    DX_CALL(d2d_render_target_->CreateBitmap(D2D1::SizeU(size, size), image.pixels.data(),
+                                             size * static_cast<UINT32>(sizeof(uint32_t)), &bitmapProperties,
                                              qr_bitmap_.GetAddressOf()),
             "Failed to create QR code bitmap.");
 }
@@ -846,26 +841,16 @@ void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
 void ArgumentDebuggerWindow::RenderFrame()
 {
     UpdateFrameTiming();
-
-    RECT rc;
-    GetClientRect(window_handle_, &rc);
-    D3D11_VIEWPORT vp{};
-    vp.Width = static_cast<float>(rc.right - rc.left);
-    vp.Height = static_cast<float>(rc.bottom - rc.top);
-    vp.MaxDepth = 1.0f;
-    RenderCube(vp);
+    RenderCube(layout_.cube);
 
     d2d_render_target_->BeginDraw();
     UpdateQrCode(GetTickCount64());
 
-    const D2D1_SIZE_F size = d2d_render_target_->GetSize();
-    float y_pos = kMargin;
-    RenderTextHud(size, y_pos);
-    RenderLoadedDataPanel(size);
-    RenderPathsPanel(size);
-    RenderInputPrompt(size);
-    RenderQrBitmap(size);
-    RenderVolumeMeter(size);
+    DrawString(kWindowCaption, text_format_.Get(), layout_.title, white_brush_.Get());
+    RenderPanel();
+    RenderInput();
+    RenderQrBitmap();
+    RenderVolumeMeter();
 
     if (!EndOverlay()) // device lost → D2D resources already recreated
         return;
@@ -882,11 +867,17 @@ void ArgumentDebuggerWindow::UpdateFrameTiming()
     UpdateRotation(timing.delta_seconds);
 }
 
-void ArgumentDebuggerWindow::RenderCube(const D3D11_VIEWPORT& vp)
+void ArgumentDebuggerWindow::RenderCube(const layout::Box& box)
 {
     FLOAT clear_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     immediate_context_->ClearRenderTargetView(d3d_render_target_view_.Get(), clear_color);
     immediate_context_->OMSetRenderTargets(1, d3d_render_target_view_.GetAddressOf(), nullptr);
+    D3D11_VIEWPORT vp{};
+    vp.TopLeftX = static_cast<float>(box.x);
+    vp.TopLeftY = static_cast<float>(box.y);
+    vp.Width = static_cast<float>(box.width);
+    vp.Height = static_cast<float>(box.height);
+    vp.MaxDepth = 1.0f;
     immediate_context_->RSSetViewports(1, &vp);
 
     UINT stride = sizeof(SimpleVertex);
@@ -901,7 +892,14 @@ void ArgumentDebuggerWindow::RenderCube(const D3D11_VIEWPORT& vp)
     XMVECTOR at = XMVectorSet(0.0f, 0.0f, 0.0f, 0.0f);
     XMVECTOR up = XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
     XMMATRIX view = XMMatrixLookAtLH(eye, at, up);
-    XMMATRIX proj = XMMatrixPerspectiveFovLH(XM_PIDIV4, vp.Width / vp.Height, 0.01f, 100.0f);
+    // Tangents of the largest angles between the view axis and a corner of the
+    // cube over a full turn, with a 5% border: the cube fills its box and is
+    // never cut off.
+    constexpr float kHorizontalTan = 0.2923f * 1.05f;
+    constexpr float kVerticalTan = 0.3272f * 1.05f;
+    const float aspect = vp.Width / vp.Height;
+    const float half_fov = std::atan((std::max)(kVerticalTan, kHorizontalTan / aspect));
+    XMMATRIX proj = XMMatrixPerspectiveFovLH(2.0f * half_fov, aspect, 0.01f, 100.0f);
 
     ConstantBufferData cb_data;
     cb_data.world_view_projection = XMMatrixTranspose(world * view * proj);
@@ -913,149 +911,81 @@ void ArgumentDebuggerWindow::RenderCube(const D3D11_VIEWPORT& vp)
     immediate_context_->DrawIndexed(36, 0, 0);
 }
 
-void ArgumentDebuggerWindow::RenderTextHud(const D2D1_SIZE_F& size, float& y_pos)
+void ArgumentDebuggerWindow::DrawString(const std::wstring& text, IDWriteTextFormat* format, const layout::Box& box,
+                                        ID2D1Brush* brush)
 {
-    for (const auto& line : kDescriptionLines)
-    {
-        D2D1_RECT_F rect = D2D1::RectF(kMargin, y_pos, size.width - kMargin, y_pos + kLineHeight);
-        d2d_render_target_->DrawText(line.c_str(), static_cast<UINT32>(line.size()), text_format_.Get(), rect,
-                                     white_brush_.Get());
-        y_pos += kLineHeight;
-    }
-    y_pos += kLineHeight;
-
-    std::wstring cli_text = BuildCliHeaderText(args_);
-    D2D1_RECT_F header_rect = D2D1::RectF(kMargin, y_pos, size.width - kMargin, y_pos + kLineHeight);
-    d2d_render_target_->DrawText(cli_text.c_str(), static_cast<UINT32>(cli_text.size()), text_format_.Get(),
-                                 header_rect, green_brush_.Get());
-    y_pos += kLineHeight;
-
-    if (!args_.empty())
-    {
-        std::wstring formatted_args = BuildCliArgsText(args_);
-        D2D1_RECT_F args_rect = D2D1::RectF(kMargin, y_pos, size.width - kMargin, size.height - 200.0f);
-        d2d_render_target_->DrawText(formatted_args.c_str(), static_cast<UINT32>(formatted_args.size()),
-                                     text_format_.Get(), args_rect, green_brush_.Get());
-        y_pos += kLineHeight;
-    }
-
-    y_pos += 10.0f;
-    D2D1_RECT_F status_rect = D2D1::RectF(kMargin, size.height - 220.0f, size.width - kMargin, size.height - 190.0f);
-    d2d_render_target_->DrawText(command_status_.c_str(), static_cast<UINT32>(command_status_.size()),
-                                 text_format_.Get(), status_rect, white_brush_.Get());
+    d2d_render_target_->DrawText(text.c_str(), static_cast<UINT32>(text.size()), format, ToRect(box), brush,
+                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
-void ArgumentDebuggerWindow::RenderLoadedDataPanel(const D2D1_SIZE_F& size)
+void ArgumentDebuggerWindow::RenderPanel()
 {
-    if (!show_logs_ || loaded_data_.empty())
-        return;
+    DrawString(panel_title_, text_format_.Get(), layout_.header, green_brush_.Get());
 
-    D2D1_RECT_F data_rect = D2D1::RectF(size.width - 750.0f, kMargin, size.width - kMargin, kMargin + 380.0f);
-    d2d_render_target_->DrawText(loaded_data_.c_str(), static_cast<UINT32>(loaded_data_.size()),
-                                 data_text_format_.Get(), data_rect, green_brush_.Get());
+    const layout::Box& box = layout_.panel;
+    d2d_render_target_->FillRectangle(ToRect(box), panel_brush_.Get());
 
-    if (!loaded_data_title_.empty())
-    {
-        D2D1_RECT_F title_rect = D2D1::RectF(size.width - 750.0f, kMargin - 30.0f, size.width - kMargin, kMargin);
-        d2d_render_target_->DrawText(loaded_data_title_.c_str(), static_cast<UINT32>(loaded_data_title_.size()),
-                                     text_format_.Get(), title_rect, yellow_brush_.Get());
-    }
+    // The newest log lines are at the end: when not everything fits, cut the
+    // beginning.
+    panel_text_format_->SetParagraphAlignment(panel_ == Panel::Logs ? DWRITE_PARAGRAPH_ALIGNMENT_FAR
+                                                                    : DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    const int padding = static_cast<int>(8 * layout_.scale);
+    DrawString(panel_text_, panel_text_format_.Get(),
+               {box.x + padding, box.y + padding, box.width - 2 * padding, box.height - 2 * padding},
+               white_brush_.Get());
 }
 
-void ArgumentDebuggerWindow::RenderPathsPanel(const D2D1_SIZE_F& size)
+void ArgumentDebuggerWindow::RenderInput()
 {
-    if (!show_paths_ || cached_path_items_.empty())
-        return;
-
-    constexpr float pathWidth = 400.0f;
-    constexpr float pathLineHeight = 25.0f;
-    const float pathEndX = size.width - kMargin;
-    const float pathStartX = pathEndX - pathWidth;
-    float currentY = size.height * 0.3f;
-
-    for (const auto& item : cached_path_items_)
-    {
-        std::wstring fullLine = item.first + item.second;
-        D2D1_RECT_F rect = D2D1::RectF(pathStartX, currentY, pathEndX, currentY + pathLineHeight);
-        d2d_render_target_->DrawText(fullLine.c_str(), static_cast<UINT32>(fullLine.size()), small_text_format_.Get(),
-                                     rect, white_brush_.Get());
-        currentY += pathLineHeight;
-    }
+    DrawString(command_status_, prompt_format_.Get(), layout_.status, white_brush_.Get());
+    DrawString(kPrompt, prompt_format_.Get(), layout_.prompt, yellow_brush_.Get());
+    DrawString(L"> " + user_input_ + L"_", text_format_.Get(), layout_.input, green_brush_.Get());
 }
 
-void ArgumentDebuggerWindow::RenderInputPrompt(const D2D1_SIZE_F& size)
-{
-    const std::wstring exit_prompt =
-        L"Type 'exit', 'save', 'read', 'logs', 'path', 'sound' or 'memory' and press Enter:";
-    D2D1_RECT_F exit_prompt_rect =
-        D2D1::RectF(kMargin, size.height - 100.0f, size.width - kMargin, size.height - 70.0f);
-    d2d_render_target_->DrawText(exit_prompt.c_str(), static_cast<UINT32>(exit_prompt.size()), text_format_.Get(),
-                                 exit_prompt_rect, yellow_brush_.Get());
-
-    D2D1_RECT_F user_input_rect = D2D1::RectF(kMargin, size.height - 60.0f, size.width - kMargin, size.height - 30.0f);
-    d2d_render_target_->DrawText(user_input_.c_str(), static_cast<UINT32>(user_input_.size()), text_format_.Get(),
-                                 user_input_rect, green_brush_.Get());
-}
-
-void ArgumentDebuggerWindow::RenderQrBitmap(const D2D1_SIZE_F& size)
+void ArgumentDebuggerWindow::RenderQrBitmap()
 {
     if (!qr_bitmap_)
         return;
-    constexpr int qr_size = 375;
-    constexpr float qr_margin = 60.0f;
-    const float qr_x = qr_margin;
-    const float qr_y = size.height - qr_size - qr_margin - 100.0f - (size.height * 0.2f);
-    d2d_render_target_->DrawBitmap(qr_bitmap_.Get(), D2D1::RectF(qr_x, qr_y, qr_x + qr_size, qr_y + qr_size));
+    // One bitmap pixel per screen pixel, right-aligned in its box.
+    const int size = static_cast<int>(qr_bitmap_->GetPixelSize().width);
+    const layout::Box box = {layout_.qr.right() - size, layout_.qr.y, size, size};
+    d2d_render_target_->DrawBitmap(qr_bitmap_.Get(), ToRect(box), 1.0f,
+                                   D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
 }
 
-void ArgumentDebuggerWindow::RenderVolumeMeter(const D2D1_SIZE_F& size)
+void ArgumentDebuggerWindow::RenderVolumeMeter()
 {
     if (!audio_capture_.IsAvailable())
     {
-        std::wstring no_mic = L"No microphone detected";
-        D2D1_RECT_F r =
-            D2D1::RectF(size.width - 300.f, size.height - 50.f, size.width - kMargin, size.height - kMargin);
-        d2d_render_target_->DrawText(no_mic.c_str(), static_cast<UINT32>(no_mic.size()), text_format_.Get(), r,
-                                     yellow_brush_.Get());
+        DrawString(L"No microphone detected", prompt_format_.Get(), layout_.microphone, yellow_brush_.Get());
         return;
     }
+    const std::wstring& name = audio_capture_.Name();
+    DrawString(L"Mic: " + (name.empty() ? L"<unknown>" : name), small_text_format_.Get(), layout_.microphone,
+               white_brush_.Get());
 
-    const UINT32 channels = audio_capture_.Channels();
-    const size_t bars = channels >= 2 ? 2 : 1;
-
-    constexpr float bar_w = 30.0f;
-    constexpr float bar_h = 150.0f;
-    constexpr float spacing = 15.0f;
-    const float total_width = bars == 2 ? bar_w * 2 + spacing : bar_w;
-    const float x0 = size.width - kMargin - total_width;
-    const float y0 = size.height - kMargin - bar_h;
-
-    const std::wstring& dev_name = audio_capture_.Name();
-    const std::wstring dev_title = L"Mic: " + (dev_name.empty() ? L"<unknown>" : dev_name);
-
-    constexpr float devAreaWidth = 200.0f;
-    constexpr float devAreaHeight = 2 * kLineHeight;
-    constexpr float marginBottom = 5.0f;
-    const float devRight = size.width - kMargin;
-    const float devLeft = devRight - devAreaWidth;
-    const float devBottom = y0;
-    const float devTop = devBottom - devAreaHeight - marginBottom;
-
-    d2d_render_target_->DrawText(dev_title.c_str(), static_cast<UINT32>(dev_title.size()), small_text_format_.Get(),
-                                 D2D1::RectF(devLeft, devTop, devRight, devBottom), white_brush_.Get());
+    const auto px = [this](int units) { return static_cast<int>(units * layout_.scale); };
+    const int bar_width = px(30);
+    const int spacing = px(16);
+    const int label_height = px(28);
 
     // One bar per channel. With more than two channels only the first two are
     // shown, numbered, because they need not be left and right.
+    const UINT32 channels = audio_capture_.Channels();
+    const int bars = channels >= 2 ? 2 : 1;
     const wchar_t* const labels[2] = {channels == 1 ? L"M" : channels == 2 ? L"L" : L"1", channels == 2 ? L"R" : L"2"};
-    for (size_t i = 0; i < bars; ++i)
+    const layout::Box& box = layout_.meter;
+    for (int i = 0; i < bars; ++i)
     {
-        const float x = x0 + static_cast<float>(i) * (bar_w + spacing);
-        const float filled = bar_h * (std::min)(audio_capture_.Level(i), 1.0f);
-        d2d_render_target_->DrawRectangle(D2D1::RectF(x, y0, x + bar_w, y0 + bar_h), white_brush_.Get(), 2.0f);
-        d2d_render_target_->FillRectangle(D2D1::RectF(x, y0 + (bar_h - filled), x + bar_w, y0 + bar_h),
-                                          green_brush_.Get());
-        d2d_render_target_->DrawText(labels[i], 1, text_format_.Get(), D2D1::RectF(x, y0 - 30.0f, x + bar_w, y0),
-                                     yellow_brush_.Get());
+        const int x = box.right() - (bars - i) * bar_width - (bars - 1 - i) * spacing;
+        DrawString(labels[i], text_format_.Get(), {x, box.y, bar_width, label_height}, yellow_brush_.Get());
+
+        const D2D1_RECT_F bar = ToRect({x, box.y + label_height, bar_width, box.height - label_height});
+        const float level = (std::min)(audio_capture_.Level(static_cast<size_t>(i)), 1.0f);
+        d2d_render_target_->DrawRectangle(bar, white_brush_.Get(), 2.0f);
+        d2d_render_target_->FillRectangle(
+            D2D1::RectF(bar.left, bar.bottom - (bar.bottom - bar.top) * level, bar.right, bar.bottom),
+            green_brush_.Get());
     }
 }
 
@@ -1065,10 +995,6 @@ bool ArgumentDebuggerWindow::EndOverlay()
     if (hr == D2DERR_RECREATE_TARGET)
     {
         Log(L"Device lost detected, recreating D2D resources");
-        white_brush_.Reset();
-        green_brush_.Reset();
-        yellow_brush_.Reset();
-        data_text_format_.Reset();
         CreateD2DResources();
         return false;
     }
@@ -1134,8 +1060,9 @@ void ArgumentDebuggerWindow::Cleanup()
     immediate_context_.Reset();
     d3d_device_.Reset();
     text_format_.Reset();
-    small_text_format_.Reset(); // Release the small text format
-    data_text_format_.Reset();  // Release the data text format
+    prompt_format_.Reset();
+    panel_text_format_.Reset();
+    small_text_format_.Reset();
     dwrite_factory_.Reset();
     d2d_render_target_.Reset();
     d2d_factory_.Reset();
@@ -1143,15 +1070,27 @@ void ArgumentDebuggerWindow::Cleanup()
     white_brush_.Reset();
     green_brush_.Reset();
     yellow_brush_.Reset();
+    panel_brush_.Reset();
 
     Log(L"Cleanup finished");
 }
 
-// Helper to load entire log file into loaded_data_ (showing only the last 100 lines)
+// Replaces the contents of the panel on the left.
+void ArgumentDebuggerWindow::ShowPanel(Panel panel, const std::wstring& title, const std::wstring& text)
+{
+    panel_ = panel;
+    panel_title_ = title;
+    panel_text_ = text;
+}
+
+void ArgumentDebuggerWindow::ShowArguments()
+{
+    ShowPanel(Panel::Arguments, BuildCliHeaderText(args_), BuildCliArgsText(args_));
+}
+
+// Shows the last 100 lines of the log file.
 void ArgumentDebuggerWindow::ShowLogs()
 {
-    loaded_data_.clear();
-
     // File is already open for writing, so use _wfsopen with _SH_DENYNO flag
     // to explicitly allow both reading and writing from different handles
     FILE* log_file = _wfsopen(g_logPath.c_str(), L"r, ccs=UTF-16LE", _SH_DENYNO);
@@ -1190,11 +1129,10 @@ void ArgumentDebuggerWindow::ShowLogs()
     }
 
     // Now build the output string with only the last 100 lines
-    loaded_data_ = L"... (showing last " + std::to_wstring(lastLines.size()) + L" lines)\n\n";
+    std::wstring text;
     for (const auto& line : lastLines)
-    {
-        loaded_data_ += line;
-    }
+        text += line;
+    ShowPanel(Panel::Logs, L"Log File Contents:", text);
 
     fclose(log_file);
     command_status_ = L"Log file loaded (last 100 lines).";
@@ -1247,8 +1185,10 @@ void ArgumentDebuggerWindow::ReadData()
     const std::wstring directory = std::wstring(appdata_path) + L"\\CloudStreamingArgsDebugger";
     CoTaskMemFree(appdata_path);
 
-    if (saved_data::Read(directory, loaded_data_))
+    std::wstring text;
+    if (saved_data::Read(directory, text))
     {
+        ShowPanel(Panel::SavedData, L"Save File Contents:", text);
         command_status_ = L"Data loaded successfully.";
         Log(L"ReadData: Data loaded successfully from " + saved_data::FilePath(directory));
     }
@@ -1259,10 +1199,12 @@ void ArgumentDebuggerWindow::ReadData()
     }
 }
 
-// Helper method to calculate and cache path information once
-void ArgumentDebuggerWindow::CalculatePathInfo()
+void ArgumentDebuggerWindow::ShowPaths()
 {
-    cached_path_items_ = path_info::Collect();
+    std::wstring text;
+    for (const auto& [label, value] : path_info::Collect())
+        text += label + value + L"\n";
+    ShowPanel(Panel::Paths, L"File Paths:", text);
 }
 
 void ArgumentDebuggerWindow::PlayTelephoneBeeps() // Name kept for compatibility
@@ -1325,10 +1267,7 @@ void ArgumentDebuggerWindow::ShowMemoryStats()
             stats += L"\n=== RUNTIME ===\n";
             stats += L"Uptime: " + std::to_wstring(uptime / 1000) + L" seconds\n";
 
-            // Store in loaded_data_ to display on screen
-            loaded_data_ = stats;
-            loaded_data_title_ = L"Memory Statistics:";
-            show_logs_ = true;
+            ShowPanel(Panel::Memory, L"Memory Statistics:", stats);
 
             command_status_ = L"Memory statistics displayed.";
             Log(L"Memory stats: WorkingSet=" + std::to_wstring(pmc.WorkingSetSize / 1024 / 1024) + L"MB");
