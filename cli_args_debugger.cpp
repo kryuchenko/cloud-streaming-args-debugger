@@ -130,6 +130,7 @@ std::string wstring_to_string(const std::wstring& wstr)
 }
 
 #include "cli_args_display.hpp"
+#include "qr_payload.hpp"
 
 constexpr const wchar_t* kWindowClassName = L"CloudStreamingArgsDebuggerClass";
 constexpr const wchar_t* kWindowCaption = L"Cloud Streaming Args Debugger";
@@ -171,10 +172,7 @@ class ArgumentDebuggerWindow
 {
   public:
     ArgumentDebuggerWindow() = default;
-    ~ArgumentDebuggerWindow()
-    {
-        Cleanup();
-    }
+    ~ArgumentDebuggerWindow();
 
     // Throws on failure.
     void Initialize(HINSTANCE h_instance, int cmd_show, const std::vector<std::wstring>& args);
@@ -323,13 +321,16 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int cmd_show)
             LocalFree(argv);
         }
 
-        ArgumentDebuggerWindow debugger_app;
-        g_app_instance = &debugger_app;
+        int exit_code = 0;
+        {
+            // Scoped so that the audio thread is stopped and the COM objects
+            // are released before CloseLogger() and CoUninitialize() below.
+            ArgumentDebuggerWindow debugger_app;
+            g_app_instance = &debugger_app;
 
-        debugger_app.Initialize(h_instance, cmd_show, args);
-
-        int exit_code = debugger_app.RunMessageLoop();
-        g_app_instance = nullptr;
+            debugger_app.Initialize(h_instance, cmd_show, args);
+            exit_code = debugger_app.RunMessageLoop();
+        }
 
         Log(L"Application exit, code = " + std::to_wstring(exit_code));
         Log(L"wWinMain: leaving, exitCode=" + std::to_wstring(exit_code));
@@ -352,6 +353,17 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int cmd_show)
 }
 #endif // EXCLUDE_MAIN
 
+ArgumentDebuggerWindow::~ArgumentDebuggerWindow()
+{
+    // Also runs when Initialize() throws: the window can outlive this object,
+    // so WindowProc must stop using it.
+    if (g_app_instance == this)
+        g_app_instance = nullptr;
+
+    audio_capture_.Stop();
+    Cleanup();
+}
+
 void ArgumentDebuggerWindow::Initialize(HINSTANCE h_instance, int cmd_show, const std::vector<std::wstring>& args)
 {
     args_ = args;
@@ -363,6 +375,7 @@ int ArgumentDebuggerWindow::RunMessageLoop()
 {
     Log(L"RunMessageLoop: started");
     MSG msg = {};
+    int exit_code = 0;
     last_time_ = GetTickCount64();
 
     while (is_running_)
@@ -374,12 +387,18 @@ int ArgumentDebuggerWindow::RunMessageLoop()
             if (msg.message == WM_QUIT)
             {
                 Log(L"WM_QUIT received, wParam=" + std::to_wstring(msg.wParam));
+                exit_code = static_cast<int>(msg.wParam);
                 is_running_ = false;
                 break;
             }
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
+
+        // WM_DESTROY has already released the graphics resources, so there must
+        // be no further frame once we are asked to stop.
+        if (!is_running_)
+            break;
 
         if (!hadMsg)
         {
@@ -424,20 +443,20 @@ int ArgumentDebuggerWindow::RunMessageLoop()
             }
             Log(L"Render error: " + wideMsg);
             MessageBoxA(window_handle_, ex.what(), "Render error", MB_ICONERROR);
-            PostQuitMessage(1);
+            exit_code = 1;
             break;
         }
         catch (...)
         {
             Log(L"Unknown exception in render loop - terminating");
             MessageBoxW(window_handle_, L"Unknown error occurred", L"Error", MB_ICONERROR);
-            PostQuitMessage(1);
+            exit_code = 1;
             break;
         }
     }
 
     Log(L"RunMessageLoop: finished");
-    return static_cast<int>(msg.wParam);
+    return exit_code;
 }
 
 // Keyboard input handling: added support for "save", "read" and "logs" commands
@@ -522,7 +541,13 @@ void ArgumentDebuggerWindow::OnCharInput(wchar_t ch)
         if (!user_input_.empty())
             user_input_.pop_back();
     }
-    else
+    else if (ch == VK_ESCAPE)
+    {
+        Log(L"Escape pressed, exiting");
+        PostQuitMessage(0);
+        is_running_ = false;
+    }
+    else if (ch >= L' ') // ignore other control characters (Tab, Ctrl+letter)
     {
         user_input_ += ch;
     }
@@ -776,17 +801,11 @@ void ArgumentDebuggerWindow::UpdateQrCode(ULONGLONG current_time)
     synced_fps_ = fps_for_qr;
 
     // Create the string for the QR code
-    std::ostringstream oss;
-    oss << "t=" << unix_time << ";f=" << fps_for_qr;
-    if (!args_.empty())
-    {
-        oss << ";args=";
-        for (const auto& arg : args_)
-        {
-            oss << wstring_to_string(arg) << " ";
-        }
-    }
-    std::string qr_data = oss.str();
+    std::vector<std::string> utf8_args;
+    utf8_args.reserve(args_.size());
+    for (const auto& arg : args_)
+        utf8_args.push_back(wstring_to_string(arg));
+    const std::string qr_data = qr_payload::Build(static_cast<long long>(unix_time), fps_for_qr, utf8_args);
 
     // Generate the QR code (error correction level MEDIUM).
     QrCode qr = QrCode::encodeText(qr_data.c_str(), QrCode::Ecc::MEDIUM);
