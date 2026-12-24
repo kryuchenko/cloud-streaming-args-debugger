@@ -17,9 +17,6 @@ jobs:
     - uses: actions/checkout@v4
     - name: Set up MSVC dev cmd
       uses: ilammy/msvc-dev-cmd@v1
-    - name: Fetch qrcodegen sources
-      shell: pwsh
-      run: ./scripts/fetch-qrcodegen.ps1
     - name: Build application
       shell: cmd
       run: |
@@ -54,10 +51,6 @@ jobs:
     - name: Set up MSVC dev cmd
       uses: ilammy/msvc-dev-cmd@v1
     
-    - name: Fetch qrcodegen sources
-      shell: pwsh
-      run: ./scripts/fetch-qrcodegen.ps1
-
     - name: Cache vcpkg
       uses: actions/cache@v3
       with:
@@ -123,10 +116,6 @@ jobs:
     - name: Set up MSVC dev cmd
       uses: ilammy/msvc-dev-cmd@v1
     
-    - name: Fetch qrcodegen sources
-      shell: pwsh
-      run: ./scripts/fetch-qrcodegen.ps1
-
     - name: Cache vcpkg
       uses: actions/cache@v3
       with:

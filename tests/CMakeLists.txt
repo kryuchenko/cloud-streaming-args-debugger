@@ -35,7 +35,7 @@ set(TEST_SOURCES
 
 # Add source files from parent directory that contain functions we're testing
 set(PARENT_SOURCES
-    ../qrcodegen.cpp
+    ../third_party/qrcodegen/qrcodegen.cpp
     ../cli_args_debugger.cpp
     ../audio_capture.cpp
     ../log_manager.cpp

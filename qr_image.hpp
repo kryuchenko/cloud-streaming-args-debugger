@@ -1,6 +1,6 @@
 #pragma once
 
-#include "qrcodegen.hpp"
+#include "third_party/qrcodegen/qrcodegen.hpp"
 
 #include <cstddef>
 #include <cstdint>

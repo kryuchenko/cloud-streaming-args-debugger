@@ -1,5 +1,5 @@
 #include "../qr_payload.hpp"
-#include "../qrcodegen.hpp"
+#include "../third_party/qrcodegen/qrcodegen.hpp"
 #include <gtest/gtest.h>
 
 using qrcodegen::QrCode;

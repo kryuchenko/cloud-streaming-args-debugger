@@ -12,9 +12,6 @@
 //    - Visual C++ tools for CMake
 // 3. DirectX Dependencies:
 //    - DirectX SDK (June 2010) for legacy components, or a modern Windows SDK
-//
-// Additionally: Place the files qrcodegen.hpp and qrcodegen.cpp (from QrCodeGen by Nayuki)
-// in the same directory as this file and add them to your project.
 // ------------------
 
 #ifndef UNICODE
@@ -87,8 +84,7 @@
 #pragma comment(lib, "winmm")   // For PlaySound
 #pragma comment(lib, "psapi")   // For GetProcessMemoryInfo
 
-// Include QrCodeGen (ensure that qrcodegen.hpp and qrcodegen.cpp are in your project)
-#include "qrcodegen.hpp"
+#include "third_party/qrcodegen/qrcodegen.hpp"
 using qrcodegen::QrCode;
 
 // Logger lives in log_manager.{hpp,cpp} so multiple translation units (tests,

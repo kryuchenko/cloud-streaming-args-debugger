@@ -36,7 +36,7 @@ add_executable(cloud-streaming-args-debugger
     path_info.cpp
     saved_data.cpp
     seh_wrapper.cpp
-    qrcodegen.cpp                # Include QR code generator
+    third_party/qrcodegen/qrcodegen.cpp
 )
 
 # Link required libraries
