@@ -58,7 +58,9 @@ class SehWrapperTest : public ::testing::Test
             ADD_FAILURE() << "CreateThread failed";
             return 0;
         }
-        EXPECT_EQ(WaitForSingleObject(thread, 10000), WAIT_OBJECT_0);
+        // No timeout: a stuck thread must not outlive the test and touch its
+        // state. CTest kills the process when its own time limit expires.
+        EXPECT_EQ(WaitForSingleObject(thread, INFINITE), WAIT_OBJECT_0);
         DWORD exit_code = 0;
         EXPECT_TRUE(GetExitCodeThread(thread, &exit_code));
         CloseHandle(thread);
